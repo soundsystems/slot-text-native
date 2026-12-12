@@ -90,6 +90,24 @@ export function __resetActiveRollsForTesting() {
   activeRollCount = 0;
 }
 
+// TextStyle also accepts ViewStyle. Layout belongs to one outer box, never
+// the hidden prefix sizers or each individual painted face. Otherwise a
+// fixed width on "ABC" also fixes "A" and "AB", yielding advances [w,0,0].
+// Keep typography and paint identical across all three paths.
+const TEXT_PROPERTY =
+  /^(?:font|text|color$|includeFontPadding$|letterSpacing$|lineHeight$|userSelect$|verticalAlign$|writingDirection$)/;
+
+function splitTextStyle(style: StyleProp<TextStyle>) {
+  const typography: TextStyle = {};
+  const layout: ViewStyle = {};
+  for (const [key, value] of Object.entries(StyleSheet.flatten(style) ?? {})) {
+    Object.assign(TEXT_PROPERTY.test(key) ? typography : layout, {
+      [key]: value,
+    });
+  }
+  return { layout, typography };
+}
+
 interface GlyphSize {
   height: number;
   width: number;
@@ -203,8 +221,8 @@ export const SlotText: ForwardRefExoticComponent<
     },
     forwardedRef
   ) => {
-    const flattenedTextStyle = useMemo<TextStyle | undefined>(
-      () => StyleSheet.flatten(textStyle) as TextStyle | undefined,
+    const { layout, typography: flattenedTextStyle } = useMemo(
+      () => splitTextStyle(textStyle),
       [textStyle]
     );
     const baseColor =
@@ -745,29 +763,23 @@ export const SlotText: ForwardRefExoticComponent<
     const rowStyle = useMemo(
       () => [
         styles.row,
+        layout,
         textDirection === "auto" ? null : { direction: textDirection },
         style,
       ],
-      [style, textDirection]
+      [layout, style, textDirection]
     );
-    // Margin and padding on the public wrapper belong to the caller. Keep
-    // equal, opposite relief on a separate mask so they always cancel.
-    const maskStyle = useMemo<StyleProp<ViewStyle>>(() => {
-      const outer = StyleSheet.flatten(style);
-      return [
+    // The label is the wrapper's sole in-flow child. It should align as a
+    // unit, not redistribute space when a zero-width outgoing cell unmounts.
+    // Equal, opposite relief protects ink without changing the advance.
+    const maskStyle = useMemo<StyleProp<ViewStyle>>(
+      () => [
         styles.row,
         styles.mask,
-        {
-          alignItems: outer?.alignItems ?? "center",
-          // Gaps belong to the wrapper, not to the changing number of
-          // cells. Glyph spacing is measured via textStyle.letterSpacing.
-          flexDirection: outer?.flexDirection ?? "row",
-          justifyContent: outer?.justifyContent,
-          marginHorizontal: -overhang,
-          paddingHorizontal: overhang,
-        },
-      ];
-    }, [overhang, style]);
+        { marginHorizontal: -overhang, paddingHorizontal: overhang },
+      ],
+      [overhang]
+    );
 
     return (
       <View
@@ -917,7 +929,12 @@ const Sizer = memo(function SizerImpl({
   );
 
   return (
-    <Text onLayout={handleLayout} style={sizerStyle} testID="slot-glyph-sizer">
+    <Text
+      numberOfLines={1}
+      onLayout={handleLayout}
+      style={sizerStyle}
+      testID="slot-glyph-sizer"
+    >
       {glyph(char)}
     </Text>
   );
@@ -946,7 +963,9 @@ const RunMeasurePass = memo(function RunMeasurePassImpl({
   const prefixes = useMemo(() => {
     let prefix = "";
     return chars.map((char) => {
-      prefix += glyph(char);
+      // A space and a non-breaking space can have different advances.
+      // Only the isolated faces need the non-breaking placeholder.
+      prefix += char;
       return prefix;
     });
   }, [chars]);
@@ -1015,7 +1034,12 @@ const PrefixSizer = memo(function PrefixSizerImpl({
   );
 
   return (
-    <Text onLayout={handleLayout} style={sizerStyle} testID="slot-run-sizer">
+    <Text
+      numberOfLines={1}
+      onLayout={handleLayout}
+      style={sizerStyle}
+      testID="slot-run-sizer"
+    >
       {prefix}
     </Text>
   );
@@ -1219,7 +1243,7 @@ const styles = StyleSheet.create({
     top: 0,
   },
   heldFace: { textAlign: "center" },
-  mask: { flexGrow: 1, overflow: "hidden" },
+  mask: { overflow: "hidden" },
   measurePass: {
     flexDirection: "row",
     left: 0,

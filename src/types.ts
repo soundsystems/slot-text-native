@@ -119,8 +119,8 @@ export type SlotTextControllerRef = RefObject<SlotTextController | null>;
 /**
  * How the label lays out when nothing is rolling.
  *
- * Cell widths are kerning-true in both modes, so the row never re-flows when
- * a roll starts or settles.
+ * Both modes use the same measured string advances. Individual letters can
+ * still move slightly when a font shapes them differently in isolation.
  *
  * - "text" (default): one plain `<Text>`. Cheapest at rest and keeps native
  *   pair spacing while the label sits still.
@@ -196,6 +196,8 @@ export interface SlotTextProps {
    * what right-to-left text itself needs.
    */
   textDirection?: "auto" | "ltr" | "rtl";
+  /** Font and paint for measurement and display. View layout applies once
+   * to the wrapper, with explicit `style` taking precedence. */
   textStyle?: StyleProp<TextStyle>;
   /**
    * Extra glyph boxes to measure at mount, e.g. "0123456789" for a counter.

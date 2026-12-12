@@ -170,9 +170,9 @@ export interface WidthTiming {
  * past both endpoints early in a roll, then snaps back near the end, which
  * reads as layout shift on counters whose length changes. Syncing width to
  * the glyph's own motion avoids those fixed timers; mixed insertions and
- * replacements may still overshoot. A growing cell finishes opening before
- * its glyph lands (the glyph trails by `exitOffset`), and a shrinking cell
- * narrows exactly while its glyph slides out of the band.
+ * replacements may still overshoot. A growing cell opens on the base clock;
+ * its glyph may lead or trail by the signed `exitOffset`. A shrinking cell
+ * narrows while its glyph slides out of the band.
  */
 export function getWidthTiming(timing: SlotTiming): WidthTiming {
   return {

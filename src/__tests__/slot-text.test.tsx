@@ -955,3 +955,126 @@ it("ignores a retired prefix callback when the new endpoints fill the cache", ()
   expect(slotsOf(renderer).length).toBeGreaterThan(0);
   act(() => renderer.unmount());
 });
+
+it("measures and paints intrinsic text even with a constrained caller layout", () => {
+  jest.useFakeTimers();
+  const font = {
+    fontFamily: "GeistMono_600SemiBold",
+    fontSize: 13,
+    letterSpacing: 1,
+    textAlign: "right",
+  } as const;
+  const constraints = {
+    marginTop: 2,
+    minWidth: 50,
+    paddingHorizontal: 4,
+    width: 60,
+  };
+  const renderLabel = (width: number) => (
+    <SlotText
+      restLayout="slots"
+      style={{ width }}
+      text="ABC"
+      textStyle={[font, constraints]}
+    />
+  );
+  const renderer = render(renderLabel(100));
+  const sizers = renderer.root.findAll(
+    (n) => n.props.testID === "slot-run-sizer"
+  );
+  expect(sizers).toHaveLength(3);
+  for (const sizer of sizers) {
+    const style = Object.assign({}, ...sizer.props.style);
+    expect(style).toMatchObject(font);
+    expect(style.width).toBeUndefined();
+    expect(style.minWidth).toBeUndefined();
+    expect(style.paddingHorizontal).toBeUndefined();
+  }
+  measure(renderer);
+  const wrapper = renderer.root.find((n) => n.props.accessible);
+  expect(Object.assign({}, ...wrapper.props.style)).toMatchObject({
+    ...constraints,
+    width: 100,
+  });
+  const faces = renderer.root.findAll((n) => hostType(n) === "Text");
+  expect(
+    faces.map((face) => {
+      const style = Object.assign({}, ...face.props.style.flat());
+      expect(style.width).toBeUndefined();
+      expect(style.marginTop).toBeUndefined();
+      expect(style.fontFamily).toBe(font.fontFamily);
+      const cell = Object.assign({}, ...(face.parent?.props.style ?? []));
+      return cell.width + 2 * cell.marginHorizontal;
+    })
+  ).toEqual([10, 10, 10]);
+  act(() => renderer.update(renderLabel(80)));
+  expect(renderer.root.findAll((n) => !!n.props.onLayout)).toHaveLength(0);
+  act(() => renderer.unmount());
+});
+
+it("keeps distributed layout on the wrapper, not the retiring glyphs", () => {
+  jest.useFakeTimers();
+  const ref = createRef<SlotTextController>();
+  const style = { justifyContent: "space-between", width: 100 } as const;
+  const renderer = render(
+    <SlotText
+      controllerRef={ref}
+      restLayout="slots"
+      style={style}
+      text="ABC"
+      warmupTexts={["AB"]}
+    />
+  );
+  measure(renderer);
+  const check = () => {
+    const [outer, mask] = renderer.root.findAll((n) => hostType(n) === "View");
+    expect(Object.assign({}, ...outer.props.style)).toMatchObject(style);
+    const inner = Object.assign({}, ...mask.props.style);
+    expect(inner.justifyContent).toBeUndefined();
+    expect(inner.flexGrow ?? 0).toBe(0);
+  };
+  check();
+  act(() => ref.current?.set("AB"));
+  check();
+  act(() => {
+    jest.advanceTimersByTime(1000);
+  });
+  check();
+  act(() => renderer.unmount());
+});
+
+it("measures literal spaces in runs while keeping glyph placeholders hidden", () => {
+  jest.useFakeTimers();
+  const renderer = render(<SlotText restLayout="slots" text="A B" />);
+  const sizers = renderer.root.findAll(
+    (n) => n.props.testID === "slot-run-sizer"
+  );
+  expect(sizers.map((sizer) => sizer.props.children)).toEqual([
+    "A",
+    "A ",
+    "A B",
+  ]);
+  const widths: Record<string, number> = { A: 10, "A ": 14, "A B": 24, B: 10 };
+  act(() => {
+    for (const n of renderer.root.findAll((node) => !!node.props.onLayout)) {
+      n.props.onLayout({
+        nativeEvent: {
+          layout: { height: 20, width: widths[n.props.children] ?? 6 },
+        },
+      });
+    }
+    jest.advanceTimersByTime(1);
+  });
+  const faces = renderer.root.findAll((n) => hostType(n) === "Text");
+  expect(
+    faces.map((face) => {
+      expect(face.parent?.props.accessibilityElementsHidden).toBe(true);
+      const cell = Object.assign({}, ...(face.parent?.props.style ?? []));
+      return cell.width + 2 * cell.marginHorizontal;
+    })
+  ).toEqual([10, 4, 10]);
+  expect(
+    renderer.root.find((n) => n.props.accessible).props.accessibilityLabel
+  ).toBe("A B");
+  act(() => renderer.unmount());
+});

@@ -215,8 +215,8 @@ No preset at all gives the library default: a springy 300 ms roll.
 |---|---|---|
 | `text` | — | The label. A change rolls to it. |
 | `options` | | Roll options. Safe to pass inline — a new object identity never re-fires a roll. |
-| `textStyle` | | Font styling. Cells are measured with it. |
-| `style` | | Wrapper layout. For glyph spacing use `textStyle.letterSpacing`, not `gap` or `columnGap`. |
+| `textStyle` | | Font styling for the label, glyphs and literal prefixes. View properties such as width or margin apply once to the wrapper; explicit `style` takes precedence. |
+| `style` | | Wrapper layout. Alignment and distribution position the label as a unit. For glyph spacing use `textStyle.letterSpacing`, not `gap` or `columnGap`. |
 | `controllerRef` | | Ref receiving the imperative controller. |
 | `revision` | | Change it to re-roll the *same* text. Pair with `skipUnchanged: false` for a full spin. |
 | `restLayout` | `"text"` | `"text"` is cheapest at rest; `"slots"` keeps cells mounted. See below. |
@@ -289,8 +289,8 @@ from a UI-thread clock means the wave finishes even when JavaScript doesn't.
 
 Cell widths come from measuring every prefix of the string in one hidden pass:
 adjacent-prefix differences give each glyph's advance *inside the string*,
-kerning included, so the summed cells reproduce the kerned width exactly and a
-roll starts and ends at the measured widths. Replacement cells resize together.
+including kerning. A roll uses the measured widths of both labels, subject
+to native layout rounding. Replacement cells resize together.
 Inserted and removed cells resize on their own staggered timelines. An inserted
 cell starts opening at its scheduled time. Its face enters `exitOffset` ms
 later (earlier for a negative offset). During a mixed roll

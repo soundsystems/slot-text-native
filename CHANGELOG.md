@@ -2,11 +2,10 @@
 
 ## 0.2.0 — 2026-12-12
 
-- Rows no longer shift when a roll starts or ends. Cell widths now follow the
-  font's kerning, measured once per string, so the rolling row matches the
-  resting text.
-- Inserted and removed cells open and close with their glyph's own motion, so
-  counters that gain or lose digits glide instead of lurching.
+- Rolls now use the measured spacing of each label, including kerning and
+  spaces. Width, margins and alignment apply to the label as a whole.
+- Inserted and removed cells resize on their own schedules for smoother
+  counters when a value gains or loses digits.
 - Use `warmupTexts` to pre-measure up to 22 labels, including their glyphs
   and kerning. Other labels are measured on demand.
 
