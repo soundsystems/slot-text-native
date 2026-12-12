@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
-import { createRef, type ReactElement, StrictMode } from "react";
+import { createElement, createRef, type ReactElement, StrictMode } from "react";
 import {
   act,
   create,
@@ -466,4 +466,46 @@ describe("measurement and interruption regressions", () => {
     expect(plainTextOf(renderer)).toBe("B");
     expect(slotsOf(renderer)).toHaveLength(0);
   });
+});
+
+it("leaves room for a wide face until its staggered exit actually starts", () => {
+  jest.useFakeTimers();
+  const options = { bounce: 0, duration: 300, stagger: 250 };
+  const label = render(<SlotText options={options} text="iW" />);
+  act(() => {
+    for (const node of label.root.findAll((n) => !!n.props.onLayout)) {
+      node.props.onLayout({
+        nativeEvent: {
+          layout: { height: 24, width: node.props.children === "W" ? 20 : 5 },
+        },
+      });
+    }
+    jest.advanceTimersByTime(1);
+  });
+  act(() => label.update(<SlotText options={options} text="Wi" />));
+  const [row] = label.root.findAll((n) => hostType(n) === "View");
+  const relief = row.props.style[1].paddingHorizontal;
+  // Re-evaluate the real slot worklet at the boundary of the second exit.
+  // At that moment W is still on the baseline, but the advance is shrinking.
+  const slot = label.root
+    .findAll((n) => n.props.fromChar === "W" && !!n.props.animation)
+    .at(-1);
+  if (!slot || typeof slot.type === "string") {
+    throw new Error("Missing replacement cell");
+  }
+  const frame = render(
+    createElement(slot.type, {
+      ...slot.props,
+      clock: { value: 250 },
+      epoch: { value: slot.props.transitionKey },
+    })
+  );
+  const [cell] = slotsOf(frame);
+  const [outgoing] = cell.findAll((n) => hostType(n) === "AnimatedText");
+  expect(outgoing.props.style.at(-1).transform[0].translateY).toBeCloseTo(0);
+  const styles = cell.props.style;
+  const advance = styles.at(-1).width + styles[1].marginHorizontal * 2;
+  expect(advance).toBeLessThan(20);
+  expect(styles.at(-1).width).toBeGreaterThanOrEqual(20);
+  expect(advance + 2 * relief).toBeGreaterThanOrEqual(20);
 });

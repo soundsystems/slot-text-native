@@ -437,8 +437,26 @@ export const SlotText: ForwardRefExoticComponent<
       }
       const maxTilt = planOptions.bounce * DEGREES_PER_BOUNCE;
       const tiltReach = (glyphHeight * Math.sin((maxTilt * Math.PI) / 180)) / 2;
-      return Math.ceil(tiltReach + glyphHeight * INK_BLEED_RATIO);
-    }, [glyphHeight, planOptions.bounce]);
+      // The advance may shrink before a late outgoing glyph has moved.
+      // Size the horizontal mask for the widest face at either endpoint,
+      // preserving equal negative margins and relief at the row edges.
+      let widthDeficit = 0;
+      if (rolling) {
+        for (const entry of entries) {
+          if (entry.animates && entry.fromChar && entry.toChar) {
+            const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
+            const toWidth = sizes.get(entry.toChar)?.width ?? 0;
+            widthDeficit = Math.max(
+              widthDeficit,
+              Math.abs(fromWidth - toWidth)
+            );
+          }
+        }
+      }
+      return Math.ceil(
+        tiltReach + glyphHeight * INK_BLEED_RATIO + widthDeficit / 2
+      );
+    }, [entries, glyphHeight, planOptions.bounce, rolling, sizes]);
 
     const animations = useMemo<(GlyphAnimation | null)[]>(() => {
       if (!rolling) {
