@@ -176,7 +176,9 @@ type SlotOptions = {
 };
 ```
 
-`interrupt: true` cuts off any roll in flight and starts fresh from its target.
+`interrupt: true` cuts off a visible roll and starts fresh from its target.
+If the previous target is still waiting for glyph measurements, the roll
+starts from the visible label instead.
 `interrupt: false` lets the current roll finish and plays the latest call made
 mid-roll once it lands — good for spam-prone triggers.
 
@@ -304,7 +306,7 @@ font you'd use for those.
 
 ## Differences from the web `slot-text`
 
-Same options and defaults, with four deliberate divergences:
+Same options and defaults, with these deliberate divergences:
 
 1. **Grapheme-correct splitting.** The web build indexes by UTF-16 code unit;
    this one segments graphemes, so emoji and combining marks survive.
@@ -313,6 +315,10 @@ Same options and defaults, with four deliberate divergences:
 3. **Chromatic spread covers the target text**, not the longer of the two
    strings, so a shrinking label still lands a full sweep.
 4. **`align` and `revision`** have no web equivalent.
+5. **Replacement cells resize together** while their vertical motion staggers.
+   Swapping wide and narrow letters no longer pushes neighbouring views around.
+6. **Interruptions skip unpainted labels** so waiting for a native layout pass
+   never makes an outdated value flash on screen.
 
 ## Credits
 

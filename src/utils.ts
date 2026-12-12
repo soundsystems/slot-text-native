@@ -184,6 +184,29 @@ export function getWidthTiming(
   };
 }
 
+function syncSwapWidths(
+  entries: TransitionPlan["entries"],
+  swapStart: number,
+  swapEnd: number
+) {
+  // Stagger only the vertical roll of replacements. A growing cell and
+  // a shrinking neighbour must share width progress or the row pulses
+  // even between two words of identical width. Keep the special open
+  // and close timings for inserted and removed cells.
+  if (swapEnd > 0) {
+    const swapWidth = { delay: swapStart, duration: swapEnd - swapStart };
+    for (const entry of entries) {
+      if (
+        entry.animates &&
+        entry.fromChar !== EMPTY &&
+        entry.toChar !== EMPTY
+      ) {
+        entry.width = swapWidth;
+      }
+    }
+  }
+}
+
 /**
  * The single source of truth for a transition: grapheme split, per-glyph
  * timings and the settle total, computed once and shared by the state machine
@@ -213,6 +236,8 @@ export function buildTransitionPlan(
   const glyphTotal = rawTo.length;
   const entries: TransitionPlan["entries"] = [];
   let maxEnd = 0;
+  let swapStart = Number.POSITIVE_INFINITY;
+  let swapEnd = 0;
   let changed = false;
 
   for (let index = 0; index < maxLen; index += 1) {
@@ -266,8 +291,13 @@ export function buildTransitionPlan(
 
     if (fromChar === EMPTY || toChar === EMPTY) {
       maxEnd = Math.max(maxEnd, width.delay + width.duration);
+    } else {
+      swapStart = Math.min(swapStart, width.delay);
+      swapEnd = Math.max(swapEnd, width.delay + width.duration);
     }
   }
+
+  syncSwapWidths(entries, swapStart, swapEnd);
 
   return {
     changed,

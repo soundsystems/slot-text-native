@@ -1,10 +1,13 @@
 import {
   type ComponentRef,
+  type ForwardRefExoticComponent,
   forwardRef,
   memo,
+  type RefAttributes,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -49,7 +52,6 @@ const DEFAULT_TEXT_COLOR = "#111827";
 // Resolved once: calling .factory() per glyph per transition would rebuild the
 // bezier solver thousands of times for a line of text.
 const WIDTH_EASING = Easing.bezier(0.2, 0, 0, 1).factory();
-const MIN_WIDTH_CHANGE = 0.5;
 const DEGREES_PER_BOUNCE = 5;
 // Glyphs paint outside their advance width: round letters overshoot, bold
 // faces spread, italics lean. Measured cells are exactly one advance wide, so
@@ -141,7 +143,10 @@ export function useSlotTextController(): SlotTextControllerRef {
   return useRef<SlotTextController>(null);
 }
 
-export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
+// Keep declaration emit on public RN types even when View is a host component.
+export const SlotText: ForwardRefExoticComponent<
+  SlotTextProps & RefAttributes<ComponentRef<typeof View>>
+> = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
   (
     {
       accessibilityLabel,
@@ -173,6 +178,10 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
     // so set/flash/queue semantics and `value` stay identical either way.
     const systemReducedMotion = useReducedMotion();
     const motionless = respectReducedMotion && systemReducedMotion;
+    const motionlessRef = useRef(motionless);
+    useLayoutEffect(() => {
+      motionlessRef.current = motionless;
+    }, [motionless]);
     const effectiveOptions = useMemo(
       () => (motionless ? withoutMotion(options) : options),
       [motionless, options]
@@ -215,6 +224,11 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
         },
         startTransition(_fromText, _toText, plan) {
           releaseActiveRoll();
+          // An imperative set/flash can override the base duration. It must
+          // never override the OS setting, including on a queued flash exit.
+          if (motionlessRef.current) {
+            return 0;
+          }
           const animates = plan.changed && plan.total > 0;
 
           // Over the global cap, decline: the machine settles immediately and
@@ -260,7 +274,7 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
     // Declared first so every effect below can rely on the machine existing.
     // Creating it here rather than lazily during render keeps the render pure
     // and survives StrictMode's setup/cleanup/setup replay.
-    useEffect(() => {
+    useLayoutEffect(() => {
       machineRef.current = new SlotTextMachine(
         initialTextRef.current,
         initialOptionsRef.current ?? {},
@@ -273,7 +287,7 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
       };
     }, [delegate]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       machineRef.current?.setBaseOptions(effectiveOptions ?? {});
     }, [effectiveOptions]);
 
@@ -319,35 +333,41 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
 
     // onLayout fires once per glyph. Buffering the batch and committing it in
     // a single update turns N re-renders per measure pass into one.
-    const pendingRef = useRef<Map<string, GlyphSize>>(new Map());
+    const pendingRef = useRef(new Map<string, Map<string, GlyphSize>>());
     const flushRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     useEffect(
       () => () => {
-        if (flushRef.current) {
+        if (flushRef.current !== null) {
           clearTimeout(flushRef.current);
+          flushRef.current = null;
+          pendingRef.current = new Map();
         }
       },
       []
     );
     const onGlyphMeasured = useCallback(
       (measuredKey: string, char: string, size: GlyphSize) => {
-        pendingRef.current.set(char, size);
+        // Native layout events for two styles can arrive in either order
+        // before one deferred flush. Never mix or discard the live batch.
+        let pending = pendingRef.current.get(measuredKey);
+        if (!pending) {
+          pending = new Map();
+          pendingRef.current.set(measuredKey, pending);
+        }
+        pending.set(char, size);
 
-        if (flushRef.current) {
+        if (flushRef.current !== null) {
           return;
         }
 
         flushRef.current = setTimeout(() => {
           flushRef.current = null;
-          const batch = pendingRef.current;
+          const batches = pendingRef.current;
           pendingRef.current = new Map();
 
-          if (batch.size === 0) {
-            return;
-          }
-
           setMetrics((current) => {
-            if (current.key !== measuredKey) {
+            const batch = batches.get(current.key);
+            if (!batch) {
               return current;
             }
 
@@ -356,7 +376,7 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
               next.set(key, value);
             }
 
-            return { key: measuredKey, sizes: next };
+            return { key: current.key, sizes: next };
           });
         }, 0);
       },
@@ -417,8 +437,26 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
       }
       const maxTilt = planOptions.bounce * DEGREES_PER_BOUNCE;
       const tiltReach = (glyphHeight * Math.sin((maxTilt * Math.PI) / 180)) / 2;
-      return Math.ceil(tiltReach + glyphHeight * INK_BLEED_RATIO);
-    }, [glyphHeight, planOptions.bounce]);
+      // The advance may shrink before a late outgoing glyph has moved.
+      // Size the horizontal mask for the widest face at either endpoint,
+      // preserving equal negative margins and relief at the row edges.
+      let widthDeficit = 0;
+      if (rolling) {
+        for (const entry of entries) {
+          if (entry.animates && entry.fromChar && entry.toChar) {
+            const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
+            const toWidth = sizes.get(entry.toChar)?.width ?? 0;
+            widthDeficit = Math.max(
+              widthDeficit,
+              Math.abs(fromWidth - toWidth)
+            );
+          }
+        }
+      }
+      return Math.ceil(
+        tiltReach + glyphHeight * INK_BLEED_RATIO + widthDeficit / 2
+      );
+    }, [entries, glyphHeight, planOptions.bounce, rolling, sizes]);
 
     const animations = useMemo<(GlyphAnimation | null)[]>(() => {
       if (!rolling) {
@@ -437,7 +475,7 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
 
         const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
         const toWidth = sizes.get(entry.toChar)?.width ?? 0;
-        const widthChanges = Math.abs(toWidth - fromWidth) > MIN_WIDTH_CHANGE;
+        const widthChanges = fromWidth !== toWidth;
 
         return {
           colorDelay: entry.colorDelay,
@@ -538,6 +576,7 @@ export const SlotText = forwardRef<ComponentRef<typeof View>, SlotTextProps>(
         {unmeasuredChars.length > 0 ? (
           <MeasurePass
             chars={unmeasuredChars}
+            key={styleKey}
             metricsKey={styleKey}
             onGlyphMeasured={onGlyphMeasured}
             sizerStyle={sizerStyle}
@@ -604,7 +643,12 @@ const MeasurePass = memo(function MeasurePassImpl({
   sizerStyle,
 }: MeasurePassProps) {
   return (
-    <View pointerEvents="none" style={styles.measurePass}>
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      pointerEvents="none"
+      style={styles.measurePass}
+    >
       {chars.map((char) => (
         <Sizer
           char={char}
@@ -677,8 +721,12 @@ const StaticSlot = memo(function StaticSlotImpl({
   );
 
   return (
-    <View style={slotStyle}>
-      <Text numberOfLines={1} style={faceStyle}>
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={slotStyle}
+    >
+      <Text numberOfLines={1} style={[faceStyle, styles.heldFace]}>
         {glyph(char)}
       </Text>
     </View>
@@ -809,6 +857,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     top: 0,
   },
+  heldFace: { textAlign: "center" },
   measurePass: {
     flexDirection: "row",
     left: 0,

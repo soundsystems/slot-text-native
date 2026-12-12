@@ -223,3 +223,23 @@ describe("toRgba", () => {
     expect(toRgba(undefined)).toBeUndefined();
   });
 });
+
+it("keeps horizontal advance steady when proportional glyphs trade places", () => {
+  const plan = buildTransitionPlan("iW", "Wi", {
+    bounce: 0,
+    duration: 300,
+    stagger: 80,
+  });
+  const [left, right] = plan.entries;
+  expect(left.timing.base).not.toBe(right.timing.base);
+  expect(left.width).toEqual(right.width);
+});
+
+it("does not resize a late replacement during a held prefix", () => {
+  const plan = buildTransitionPlan("abcdW", "abcdi", {
+    bounce: 0,
+    duration: 300,
+    stagger: 80,
+  });
+  expect(plan.entries[4].width).toEqual({ delay: 320, duration: 300 });
+});
