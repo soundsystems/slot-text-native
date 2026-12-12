@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.0 — unreleased
+## 0.1.1 — unreleased
+
+- Superseded labels no longer flash while glyphs are still being measured.
+  Changing fonts during measurement keeps the latest sizes.
+- Held glyphs stay centred during rolls. Swapping wide and narrow letters
+  no longer makes equal-width rows pulse as the stagger travels across them.
+- Hidden measurement and held-cell views no longer compete with the label
+  for screen reader focus. Reduce Motion also applies to controller timings.
+- `SlotCounter` no longer gets stuck rendering a `NaN` value.
+- Keep the forwarded View ref declaration portable on React Native 0.88.
+
+## 0.1.0 — 2026-12-12
 
 First release. React Native port of
 [slot-text](https://www.npmjs.com/package/slot-text) by Daniel Belyi.

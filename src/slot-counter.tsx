@@ -67,7 +67,7 @@ export const SlotCounter = memo(function SlotCounterImpl({
     direction: "up",
     value,
   }));
-  if (tracked.value !== value) {
+  if (!Object.is(tracked.value, value)) {
     setTracked({
       direction: value >= tracked.value ? "up" : "down",
       value,

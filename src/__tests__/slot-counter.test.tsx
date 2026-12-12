@@ -202,3 +202,15 @@ describe("SlotCounter", () => {
     expect(incomingTranslateY(renderer)).toBeLessThan(0);
   });
 });
+
+it("renders NaN without a render loop and recovers on the next value", () => {
+  jest.useFakeTimers();
+  const renderer = render(<SlotCounter locale="en-US" value={Number.NaN} />);
+  measure(renderer);
+  expect(visibleText(renderer)).toBe("NaN");
+  act(() => renderer.update(<SlotCounter locale="en-US" value={3} />));
+  act(() => {
+    jest.advanceTimersByTime(2000);
+  });
+  expect(visibleText(renderer)).toBe("3");
+});

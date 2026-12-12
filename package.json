@@ -1,6 +1,6 @@
 {
   "name": "slot-text-native",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Slot-machine text roll animations for React Native and Expo, driven by a single Reanimated clock.",
   "keywords": [
     "react-native",

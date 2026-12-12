@@ -223,3 +223,14 @@ describe("toRgba", () => {
     expect(toRgba(undefined)).toBeUndefined();
   });
 });
+
+it("keeps horizontal advance steady when proportional glyphs trade places", () => {
+  const plan = buildTransitionPlan("iW", "Wi", {
+    bounce: 0,
+    duration: 300,
+    stagger: 80,
+  });
+  const [left, right] = plan.entries;
+  expect(left.timing.base).not.toBe(right.timing.base);
+  expect(left.width).toEqual(right.width);
+});

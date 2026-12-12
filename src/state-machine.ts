@@ -140,7 +140,11 @@ export class SlotTextMachine {
 
     if (this.#running) {
       this.#clearSettle();
-      this.#settledText = this.#running.target;
+      // Before the first paint we still show the old word. Promoting the
+      // unseen target here would flash it while the new glyphs measure.
+      if (this.#running.painted) {
+        this.#settledText = this.#running.target;
+      }
       this.#delegate.settle(this.#settledText);
       this.#running = undefined;
     }

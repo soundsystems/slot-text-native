@@ -385,3 +385,85 @@ describe("SlotText", () => {
     expect(controllerRef.current?.value).toBe("B");
   });
 });
+
+describe("measurement and interruption regressions", () => {
+  it("never publishes a superseded target while waiting for measurements", () => {
+    jest.useFakeTimers();
+    const renderer = render(<SlotText text="A" />);
+    measure(renderer);
+    act(() => renderer.update(<SlotText text="B" />));
+    act(() => renderer.update(<SlotText text="C" />));
+    expect(plainTextOf(renderer)).toBe("A");
+    expect(measuredChars(renderer)).toEqual(["C"]);
+    measure(renderer);
+    expect(slotsOf(renderer)).toHaveLength(1);
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(plainTextOf(renderer)).toBe("C");
+  });
+
+  it("flushes only current style measurements if two styles land in one tick", () => {
+    jest.useFakeTimers();
+    const renderer = render(<SlotText text="A" textStyle={{ fontSize: 10 }} />);
+    const oldLayout = renderer.root.find((n) => !!n.props.onLayout).props
+      .onLayout;
+    act(() =>
+      renderer.update(<SlotText text="A" textStyle={{ fontSize: 30 }} />)
+    );
+    const newLayout = renderer.root.find((n) => !!n.props.onLayout).props
+      .onLayout;
+    act(() => {
+      oldLayout({ nativeEvent: { layout: GLYPH } });
+      newLayout({ nativeEvent: { layout: { height: 30, width: 18 } } });
+      jest.advanceTimersByTime(1);
+    });
+    expect(measuredChars(renderer)).toEqual([]);
+    act(() =>
+      renderer.update(<SlotText text="B" textStyle={{ fontSize: 30 }} />)
+    );
+    measure(renderer);
+    const styles = slotsOf(renderer)[0]?.props.style;
+    expect(styles.at(-1).width + 2 * styles[1].marginHorizontal).toBe(18);
+  });
+
+  it("centres held faces in clip relief and hides sizers and glyphs from assistive tech", () => {
+    jest.useFakeTimers();
+    const renderer = render(<SlotText restLayout="slots" text="A" />);
+    const sizers = renderer.root.find((n) => n.props.pointerEvents === "none");
+    expect(sizers.props.importantForAccessibility).toBe("no-hide-descendants");
+    expect(sizers.props.accessibilityElementsHidden).toBe(true);
+    measure(renderer);
+    const held = renderer.root.find((n) => hostType(n) === "Text");
+    expect(held.props.style.flat().at(-1).textAlign).toBe("center");
+    expect(held.parent?.props.accessibilityElementsHidden).toBe(true);
+    expect(held.parent?.props.importantForAccessibility).toBe(
+      "no-hide-descendants"
+    );
+  });
+
+  it("honours reduced motion even with explicit controller and flash timings", () => {
+    jest.useFakeTimers();
+    globalThis.__slotTextReducedMotion = true;
+    const ref = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText controllerRef={ref} text="A" warmupChars="BC" />
+    );
+    measure(renderer);
+    act(() => ref.current?.set("B", { duration: 200 }));
+    expect(plainTextOf(renderer)).toBe("B");
+    act(() =>
+      ref.current?.flash("C", {
+        enter: { duration: 200 },
+        exit: { duration: 200 },
+        revertAfter: 40,
+      })
+    );
+    expect(plainTextOf(renderer)).toBe("C");
+    act(() => {
+      jest.advanceTimersByTime(41);
+    });
+    expect(plainTextOf(renderer)).toBe("B");
+    expect(slotsOf(renderer)).toHaveLength(0);
+  });
+});
