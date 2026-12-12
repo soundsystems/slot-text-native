@@ -418,26 +418,26 @@ export const SlotText: ForwardRefExoticComponent<
     // Warm-up glyphs are measured at mount alongside the initial text, so the
     // first roll starts on the same frame as every later one instead of
     // stalling a layout pass behind the measure pass.
-    const warmRunTexts = useMemo(() => {
+    const warmRuns = useMemo(() => {
       // Never request more runs than can stay resident: otherwise each
       // completed measure pass evicts a label that needs measuring again.
-      const labels = new Set<string>();
+      const labels = new Map<string, string[]>();
       for (const label of warmupTexts ?? []) {
-        if (label !== "") {
-          labels.add(label);
+        if (label !== "" && !labels.has(label)) {
+          labels.set(label, splitGraphemes(label));
         }
         if (labels.size === MAX_CACHED_RUNS - 2) {
           break;
         }
       }
-      return [...labels];
+      return labels;
     }, [warmupTexts]);
     const warmupList = useMemo(
       () => [
         ...(warmupChars ? splitGraphemes(warmupChars) : []),
-        ...warmRunTexts.flatMap((label) => splitGraphemes(label)),
+        ...[...warmRuns.values()].flat(),
       ],
-      [warmupChars, warmRunTexts]
+      [warmupChars, warmRuns]
     );
     const involvedChars = useMemo(() => {
       const set = new Set<string>();
@@ -477,12 +477,26 @@ export const SlotText: ForwardRefExoticComponent<
         ),
       [fromText, toText, transition.settled]
     );
-    const wantedRuns = useMemo(
-      () => new Set([...neededRunTexts, ...warmRunTexts]),
-      [neededRunTexts, warmRunTexts]
-    );
-    const missingRunTexts = useMemo(
-      () => [...wantedRuns].filter((value) => !runs.has(value)),
+    const wantedRuns = useMemo(() => {
+      // The machine already split the endpoints. Reuse that exact grapheme
+      // sequence, without the empty alignment cells, to measure each run.
+      const wanted = new Map<string, string[]>();
+      for (const value of neededRunTexts) {
+        const chars = value === toText ? toChars : fromChars;
+        wanted.set(
+          value,
+          chars.filter((char) => char !== "")
+        );
+      }
+      for (const [label, chars] of warmRuns) {
+        if (!wanted.has(label)) {
+          wanted.set(label, chars);
+        }
+      }
+      return wanted;
+    }, [fromChars, neededRunTexts, toChars, toText, warmRuns]);
+    const missingRuns = useMemo(
+      () => [...wantedRuns].filter(([value]) => !runs.has(value)),
       [runs, wantedRuns]
     );
     const onRunMeasured = useCallback(
@@ -686,8 +700,9 @@ export const SlotText: ForwardRefExoticComponent<
             sizerStyle={sizerStyle}
           />
         ) : null}
-        {missingRunTexts.map((runText) => (
+        {missingRuns.map(([runText, chars]) => (
           <RunMeasurePass
+            chars={chars}
             key={JSON.stringify([styleKey, runText])}
             metricsKey={styleKey}
             onRunMeasured={onRunMeasured}
@@ -820,6 +835,7 @@ const Sizer = memo(function SizerImpl({
 });
 
 interface RunMeasurePassProps {
+  chars: readonly string[];
   metricsKey: string;
   onRunMeasured: (key: string, text: string, advances: number[]) => void;
   sizerStyle: StyleProp<TextStyle>;
@@ -832,20 +848,19 @@ interface RunMeasurePassProps {
  * included — which per-glyph boxes cannot provide.
  */
 const RunMeasurePass = memo(function RunMeasurePassImpl({
+  chars,
   metricsKey,
   onRunMeasured,
   sizerStyle,
   text,
 }: RunMeasurePassProps) {
   const prefixes = useMemo(() => {
-    const chars = splitGraphemes(text);
-    return chars.map((_, index) =>
-      chars
-        .slice(0, index + 1)
-        .map(glyph)
-        .join("")
-    );
-  }, [text]);
+    let prefix = "";
+    return chars.map((char) => {
+      prefix += glyph(char);
+      return prefix;
+    });
+  }, [chars]);
 
   // This component is keyed by style and string. Interrupted passes
   // release partial widths on unmount instead of accumulating in a map.
