@@ -14,6 +14,7 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
+  I18nManager,
   type LayoutChangeEvent,
   Platform,
   type StyleProp,
@@ -21,6 +22,7 @@ import {
   Text,
   type TextStyle,
   View,
+  type ViewStyle,
 } from "react-native";
 import Animated, {
   Easing,
@@ -59,6 +61,16 @@ const DEGREES_PER_BOUNCE = 5;
 // mid-roll — most visibly on the first letter of a word.
 const INK_BLEED_RATIO = 0.08;
 const EMPTY_SIZES: ReadonlyMap<string, GlyphSize> = new Map();
+const EMPTY_RUNS: ReadonlyMap<string, number[]> = new Map();
+const EMPTY_ADVANCES: number[] = [];
+
+function countLeadingEmpty(chars: string[]): number {
+  let count = 0;
+  while (count < chars.length && chars[count] === "") {
+    count += 1;
+  }
+  return count;
+}
 
 // Cap on simultaneous rolls across every mounted SlotText. A screen-wide data
 // change (re-sorting a virtualized list, say) can retarget dozens of labels in
@@ -79,6 +91,69 @@ export function __resetActiveRollsForTesting() {
   activeRollCount = 0;
 }
 
+// TextStyle also accepts ViewStyle. Layout belongs to one outer box, never
+// the hidden prefix sizers or each individual painted face. Otherwise a
+// fixed width on "ABC" also fixes "A" and "AB", yielding advances [w,0,0].
+// Rolling faces share clip relief with their neighbours. Painting a fill on
+// any one of those widened faces would cover the glyph beside it. Draw the
+// label background once behind the ink, inside the relief, not on the row.
+const BACKING_PROPERTY = /^(?:background|border|experimental_backgroundImage$)/;
+const CORNER_PROPERTY = /^border(?:.*Radius|Curve)$/;
+const TEXT_PROPERTY =
+  /^(?:font|text|shadow|boxShadow$|color$|includeFontPadding$|letterSpacing$|lineHeight$|userSelect$|verticalAlign$|writingDirection$)/;
+
+function splitTextStyle(style: StyleProp<TextStyle>) {
+  const typography: TextStyle = {};
+  const layout: ViewStyle = {};
+  const flat = StyleSheet.flatten(style) ?? {};
+  const { opacity, overflow, ...properties } = flat;
+  let backing: ViewStyle | undefined;
+  const corners: ViewStyle = {};
+  for (const [key, value] of Object.entries(properties)) {
+    if (BACKING_PROPERTY.test(key)) {
+      if (value !== undefined) {
+        backing = Object.assign(backing ?? {}, { [key]: value });
+        if (CORNER_PROPERTY.test(key)) {
+          Object.assign(corners, { [key]: value });
+        }
+      }
+      continue;
+    }
+    Object.assign(TEXT_PROPERTY.test(key) ? typography : layout, {
+      [key]: value,
+    });
+  }
+  const compositeAlpha =
+    typeof opacity === "number" ? opacity > 0 && opacity < 1 : !!opacity;
+  return {
+    backing,
+    compositeAlpha,
+    corners,
+    layout,
+    opacity,
+    overflow,
+    typography,
+  };
+}
+
+// Physical text alignment follows the writing direction of the row. Place
+// the whole intrinsic label, not each advance. Wrapper distribution wins.
+function labelAnchor(
+  align: TextStyle["textAlign"],
+  direction: ViewStyle["direction"],
+  reversed = false
+): "center" | "flex-start" | "flex-end" | undefined {
+  if (align === "center") {
+    return "center";
+  }
+  if (align !== "left" && align !== "right") {
+    return;
+  }
+  const rtl = direction === "rtl";
+  const startOnRight = rtl !== reversed;
+  return (align === "right") === startOnRight ? "flex-start" : "flex-end";
+}
+
 interface GlyphSize {
   height: number;
   width: number;
@@ -86,7 +161,33 @@ interface GlyphSize {
 
 interface GlyphMetrics {
   key: string;
+  /**
+   * Kerning-true per-cell advances, one array per measured string, derived
+   * from prefix widths: advance[i] = width(text[0..i]) - width(text[0..i-1]).
+   * Summed they reproduce the kerned width of the whole string exactly, so a
+   * roll never re-flows the row against its resting text.
+   */
+  runs: Map<string, number[]>;
+  /** Per-glyph boxes: heights for the roll band, widths for warm-up. */
   sizes: Map<string, GlyphSize>;
+}
+
+// Strings whose advances stay cached per text style. Counters mint a new
+// string every tick. Reserve both endpoints, then cache recent extras.
+const MAX_CACHED_RUNS = 24;
+
+function restingDeficit(
+  sizes: ReadonlyMap<string, GlyphSize>,
+  chars: readonly string[],
+  advances: readonly number[],
+  padding: number
+) {
+  let deficit = 0;
+  for (const [i, advance] of advances.entries()) {
+    const width = sizes.get(chars[i + padding] ?? "")?.width ?? 0;
+    deficit = Math.max(deficit, width - advance);
+  }
+  return deficit;
 }
 
 interface TransitionState {
@@ -162,13 +263,19 @@ export const SlotText: ForwardRefExoticComponent<
       textDirection = "ltr",
       textStyle,
       warmupChars,
+      warmupTexts,
     },
     forwardedRef
   ) => {
-    const flattenedTextStyle = useMemo<TextStyle | undefined>(
-      () => StyleSheet.flatten(textStyle) as TextStyle | undefined,
-      [textStyle]
-    );
+    const {
+      backing,
+      compositeAlpha,
+      corners,
+      layout,
+      opacity,
+      overflow,
+      typography: flattenedTextStyle,
+    } = useMemo(() => splitTextStyle(textStyle), [textStyle]);
     const baseColor =
       typeof flattenedTextStyle?.color === "string"
         ? flattenedTextStyle.color
@@ -324,12 +431,14 @@ export const SlotText: ForwardRefExoticComponent<
     );
     const [metrics, setMetrics] = useState<GlyphMetrics>(() => ({
       key: styleKey,
+      runs: new Map(),
       sizes: new Map(),
     }));
     if (metrics.key !== styleKey) {
-      setMetrics({ key: styleKey, sizes: new Map() });
+      setMetrics({ key: styleKey, runs: new Map(), sizes: new Map() });
     }
     const sizes = metrics.key === styleKey ? metrics.sizes : EMPTY_SIZES;
+    const runs = metrics.key === styleKey ? metrics.runs : EMPTY_RUNS;
 
     // onLayout fires once per glyph. Buffering the batch and committing it in
     // a single update turns N re-renders per measure pass into one.
@@ -376,7 +485,7 @@ export const SlotText: ForwardRefExoticComponent<
               next.set(key, value);
             }
 
-            return { key: current.key, sizes: next };
+            return { key: current.key, runs: current.runs, sizes: next };
           });
         }, 0);
       },
@@ -390,12 +499,36 @@ export const SlotText: ForwardRefExoticComponent<
       toChars,
     } = transition.plan;
 
-    // Warm-up glyphs are measured at mount alongside the initial text, so the
-    // first roll starts on the same frame as every later one instead of
-    // stalling a layout pass behind the measure pass.
+    // End-aligned plans pad the shorter side at the front with empty cells;
+    // advances index against the real string, so cells skip the padding.
+    const fromText = useMemo(() => fromChars.join(""), [fromChars]);
+    const toText = useMemo(() => toChars.join(""), [toChars]);
+    const padFrom = countLeadingEmpty(fromChars);
+    const padTo = countLeadingEmpty(toChars);
+    const fromRun = fromText === "" ? EMPTY_ADVANCES : runs.get(fromText);
+    const toRun = toText === "" ? EMPTY_ADVANCES : runs.get(toText);
+    const warmRuns = useMemo(() => {
+      // Never request more runs than can stay resident: otherwise each
+      // completed measure pass evicts a label that needs measuring again.
+      // The warm set is independent of the transition plan. Segment it once
+      // per input list, never again just because a new roll started.
+      const labels = new Map<string, string[]>();
+      for (const label of warmupTexts ?? []) {
+        if (label !== "" && !labels.has(label)) {
+          labels.set(label, splitGraphemes(label));
+        }
+        if (labels.size === MAX_CACHED_RUNS - 2) {
+          break;
+        }
+      }
+      return labels;
+    }, [warmupTexts]);
     const warmupList = useMemo(
-      () => (warmupChars ? splitGraphemes(warmupChars) : []),
-      [warmupChars]
+      () => [
+        ...(warmupChars ? splitGraphemes(warmupChars) : []),
+        ...[...warmRuns.values()].flat(),
+      ],
+      [warmupChars, warmRuns]
     );
     const involvedChars = useMemo(() => {
       const set = new Set<string>();
@@ -418,8 +551,101 @@ export const SlotText: ForwardRefExoticComponent<
       return [...wanted].filter((char) => !sizes.has(char));
     }, [involvedChars, sizes, warmupList]);
 
-    const measured = involvedChars.every((char) => sizes.has(char));
+    // The roll gates on the advances of the two strings it is between;
+    // warm-up texts measure alongside without gating anything.
+    const neededRunTexts = useMemo(
+      () =>
+        [...new Set(transition.settled ? [toText] : [fromText, toText])].filter(
+          (value) => value !== ""
+        ),
+      [fromText, toText, transition.settled]
+    );
+    const wantedRuns = useMemo(() => {
+      // The machine already split the endpoints. Reuse that exact grapheme
+      // sequence, without the empty alignment cells, to measure each run.
+      const wanted = new Map<string, string[]>();
+      for (const value of neededRunTexts) {
+        const chars = value === toText ? toChars : fromChars;
+        wanted.set(
+          value,
+          chars.filter((char) => char !== "")
+        );
+      }
+      for (const [label, chars] of warmRuns) {
+        if (!wanted.has(label)) {
+          wanted.set(label, chars);
+        }
+      }
+      return wanted;
+    }, [fromChars, neededRunTexts, toChars, toText, warmRuns]);
+    const missingRuns = useMemo(
+      () => [...wantedRuns].filter(([value]) => !runs.has(value)),
+      [runs, wantedRuns]
+    );
+    // A native layout event can outlive its measurement pass. Use only the
+    // committed working set so a retired run cannot evict a live endpoint.
+    const committedRuns = useRef(wantedRuns);
+    useLayoutEffect(() => {
+      committedRuns.current = wantedRuns;
+    }, [wantedRuns]);
+    const onRunMeasured = useCallback(
+      (measuredKey: string, runText: string, advances: number[]) => {
+        const activeRuns = committedRuns.current;
+        if (!activeRuns.has(runText)) {
+          return;
+        }
+        setMetrics((current) => {
+          if (current.key !== measuredKey || current.runs.has(runText)) {
+            return current;
+          }
+          const next = new Map(current.runs);
+          if (next.size >= MAX_CACHED_RUNS) {
+            for (const previous of next.keys()) {
+              if (!activeRuns.has(previous)) {
+                next.delete(previous);
+                break;
+              }
+            }
+          }
+          next.set(runText, advances);
+          return { key: measuredKey, runs: next, sizes: current.sizes };
+        });
+      },
+      []
+    );
+    const runsReady = neededRunTexts.every((value) => runs.has(value));
+
+    const measured =
+      runsReady && involvedChars.every((char) => sizes.has(char));
     const rolling = !transition.settled && measured;
+
+    const { holdingSource, showSlots, visibleRun, visiblePadding } =
+      useMemo(() => {
+        // While a new run is being measured, keep the previously painted
+        // slots. Plain text would remount the outgoing cells.
+        const hold =
+          restLayout === "slots" &&
+          !(transition.settled || rolling) &&
+          fromRun !== undefined &&
+          fromChars.every((char) => char === "" || sizes.has(char));
+        return {
+          holdingSource: hold,
+          showSlots: rolling || (restLayout === "slots" && (measured || hold)),
+          visiblePadding: hold ? padFrom : padTo,
+          visibleRun: hold ? fromRun : toRun,
+        };
+      }, [
+        fromChars,
+        fromRun,
+        measured,
+        padFrom,
+        padTo,
+        restLayout,
+        rolling,
+        sizes,
+        toRun,
+        transition.settled,
+      ]);
 
     let glyphHeight = 0;
     for (const char of involvedChars) {
@@ -437,26 +663,52 @@ export const SlotText: ForwardRefExoticComponent<
       }
       const maxTilt = planOptions.bounce * DEGREES_PER_BOUNCE;
       const tiltReach = (glyphHeight * Math.sin((maxTilt * Math.PI) / 180)) / 2;
-      // The advance may shrink before a late outgoing glyph has moved.
-      // Size the horizontal mask for the widest face at either endpoint,
-      // preserving equal negative margins and relief at the row edges.
+      // Even when an advance closes to zero, a slowly easing face can
+      // still be on screen. Reserve room for the wider ink box at the
+      // narrowest point, including inserted, removed and kerned cells.
       let widthDeficit = 0;
       if (rolling) {
-        for (const entry of entries) {
-          if (entry.animates && entry.fromChar && entry.toChar) {
-            const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
-            const toWidth = sizes.get(entry.toChar)?.width ?? 0;
-            widthDeficit = Math.max(
-              widthDeficit,
-              Math.abs(fromWidth - toWidth)
-            );
-          }
+        for (const [index, entry] of entries.entries()) {
+          const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
+          const toWidth = sizes.get(entry.toChar)?.width ?? 0;
+          const narrowest = Math.min(
+            fromRun?.[index - padFrom] ?? 0,
+            toRun?.[index - padTo] ?? 0
+          );
+          widthDeficit = Math.max(
+            widthDeficit,
+            Math.max(fromWidth, toWidth) - narrowest
+          );
         }
+      } else if (showSlots && visibleRun) {
+        // A kerned advance may be narrower than the resting ink as well.
+        widthDeficit = restingDeficit(
+          sizes,
+          holdingSource ? fromChars : toChars,
+          visibleRun,
+          visiblePadding
+        );
       }
       return Math.ceil(
         tiltReach + glyphHeight * INK_BLEED_RATIO + widthDeficit / 2
       );
-    }, [entries, glyphHeight, planOptions.bounce, rolling, sizes]);
+    }, [
+      entries,
+      fromRun,
+      glyphHeight,
+      padFrom,
+      padTo,
+      planOptions.bounce,
+      rolling,
+      sizes,
+      toRun,
+      showSlots,
+      visiblePadding,
+      visibleRun,
+      holdingSource,
+      fromChars,
+      toChars,
+    ]);
 
     const animations = useMemo<(GlyphAnimation | null)[]>(() => {
       if (!rolling) {
@@ -468,14 +720,17 @@ export const SlotText: ForwardRefExoticComponent<
       const outY = planOptions.direction === "down" ? travel : -travel;
       const inY = planOptions.direction === "down" ? -travel : travel;
 
-      return entries.map((entry) => {
-        if (!entry.animates) {
+      return entries.map((entry, index) => {
+        // Kerning-true advances: each cell is as wide as its glyph is inside
+        // the whole string, so the summed row matches the kerned text exactly
+        // at both ends of the roll.
+        // Empty padding lies outside the run at either end.
+        const fromWidth = fromRun?.[index - padFrom] ?? 0;
+        const toWidth = toRun?.[index - padTo] ?? 0;
+        const widthChanges = fromWidth !== toWidth;
+        if (!(entry.animates || widthChanges)) {
           return null;
         }
-
-        const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
-        const toWidth = sizes.get(entry.toChar)?.width ?? 0;
-        const widthChanges = fromWidth !== toWidth;
 
         return {
           colorDelay: entry.colorDelay,
@@ -494,7 +749,17 @@ export const SlotText: ForwardRefExoticComponent<
           widthDuration: widthChanges ? entry.width.duration : 0,
         } satisfies GlyphAnimation;
       });
-    }, [baseColor, entries, glyphHeight, planOptions, rolling, sizes]);
+    }, [
+      baseColor,
+      entries,
+      fromRun,
+      glyphHeight,
+      padFrom,
+      padTo,
+      planOptions,
+      rolling,
+      toRun,
+    ]);
 
     // One clock for the whole label. Every glyph derives its own slice of the
     // stagger from it, so a roll costs a single animation no matter how long
@@ -523,7 +788,7 @@ export const SlotText: ForwardRefExoticComponent<
       machineRef.current?.notePainted();
     }, [clock, epoch, rolling, total, transition.key]);
 
-    const settledText = toChars.join("");
+    const settledText = toText;
     useEffect(() => {
       if (!(liveRegion && transition.settled)) {
         return;
@@ -546,23 +811,73 @@ export const SlotText: ForwardRefExoticComponent<
       () => [flattenedTextStyle, styles.staticFace, { color: baseColor }],
       [baseColor, flattenedTextStyle]
     );
-    const rowStyle = useMemo(
+    // An auto row can inherit RTL inside an LTR app (or vice versa).
+    // Yoga positions a one-point start marker in a two-point row. Its local
+    // x changes with inherited direction, without measuring the label again.
+    const [nativeDirection, setNativeDirection] = useState<"ltr" | "rtl">(() =>
+      I18nManager.isRTL ? "rtl" : "ltr"
+    );
+    const onInlineStart = useCallback((event: LayoutChangeEvent) => {
+      setNativeDirection(event.nativeEvent.layout.x > 0.5 ? "rtl" : "ltr");
+    }, []);
+    const { rowStyle, clipAnchor, probe } = useMemo(() => {
+      const writing =
+        textDirection === "auto" ? null : { direction: textDirection };
+      const { direction: explicit, flexDirection } =
+        StyleSheet.flatten<ViewStyle>([layout, writing, style]);
+      const align = flattenedTextStyle.textAlign;
+      const inherited = explicit !== "ltr" && explicit !== "rtl";
+      const direction = inherited ? nativeDirection : explicit;
+      const column =
+        flexDirection === "column" || flexDirection === "column-reverse";
+      const anchor = labelAnchor(
+        align,
+        direction,
+        flexDirection === "row-reverse"
+      );
+      const placement = column
+        ? { alignItems: anchor }
+        : { justifyContent: anchor };
+      return {
+        // If the mask shrinks below the run width, clip the distant edge.
+        clipAnchor: labelAnchor(align, direction),
+        probe: inherited && (align === "left" || align === "right"),
+        rowStyle: [
+          styles.row,
+          anchor ? placement : null,
+          layout,
+          writing,
+          style,
+        ],
+      };
+    }, [
+      flattenedTextStyle.textAlign,
+      layout,
+      style,
+      textDirection,
+      nativeDirection,
+    ]);
+    // The label is the wrapper's sole in-flow child. It should align as a
+    // unit, not redistribute space when a zero-width outgoing cell unmounts.
+    // Equal, opposite relief protects ink without changing the advance.
+    // Only a caller's explicit clip trims the relief at the intrinsic label
+    // edge. The animation's normal mask still protects the surrounding layout.
+    const clipToLabel = overflow === "hidden";
+    const edgeRelief = clipToLabel ? 0 : overhang;
+    const maskStyle = useMemo<StyleProp<ViewStyle>>(
       () => [
         styles.row,
-        // The row clips too, so a cell's outward relief would be shaved off at
-        // the row's own edge — visible as a cropped first and last letter.
-        // Padding widens the row's clip box by the same amount the cells pull
-        // outward, and the negative margin cancels it for outer layout.
-        overhang > 0
-          ? { marginHorizontal: -overhang, paddingHorizontal: overhang }
-          : null,
-        textDirection === "auto" ? null : { direction: textDirection },
-        style,
+        styles.mask,
+        clipAnchor ? { justifyContent: clipAnchor } : null,
+        clipToLabel ? corners : null,
+        {
+          marginHorizontal: -edgeRelief,
+          opacity,
+          paddingHorizontal: edgeRelief,
+        },
       ],
-      [overhang, style, textDirection]
+      [clipAnchor, clipToLabel, corners, edgeRelief, opacity]
     );
-
-    const showSlots = rolling || (restLayout === "slots" && measured);
 
     return (
       <View
@@ -582,46 +897,107 @@ export const SlotText: ForwardRefExoticComponent<
             sizerStyle={sizerStyle}
           />
         ) : null}
-        {showSlots ? (
-          entries.map((entry, index) => {
-            const animation = rolling ? animations[index] : null;
-            const key = `slot-${index}`;
+        {missingRuns.map(([runText, chars]) => (
+          <RunMeasurePass
+            chars={chars}
+            key={JSON.stringify([styleKey, runText])}
+            metricsKey={styleKey}
+            onRunMeasured={onRunMeasured}
+            sizerStyle={sizerStyle}
+            text={runText}
+          />
+        ))}
+        {probe ? (
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            pointerEvents="none"
+            style={styles.probe}
+          >
+            <View
+              onLayout={onInlineStart}
+              style={styles.marker}
+              testID="slot-inline-start"
+            />
+          </View>
+        ) : null}
+        <View
+          // Android otherwise applies alpha to overlapping descendants one by
+          // one, instead of compositing the backing and ink as one label.
+          needsOffscreenAlphaCompositing={compositeAlpha}
+          style={maskStyle}
+        >
+          {backing ? (
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              style={[
+                styles.backing,
+                backing,
+                { left: edgeRelief, right: edgeRelief },
+              ]}
+              testID="slot-label-backing"
+            />
+          ) : null}
+          {showSlots ? (
+            entries.map((entry, index) => {
+              const animation = rolling ? animations[index] : null;
+              const key = `slot-${index - visiblePadding}`;
 
-            if (!animation) {
-              const char = entry.toChar;
-              return char === "" ? null : (
-                <StaticSlot
-                  char={char}
-                  faceStyle={staticFaceStyle}
+              if (!animation) {
+                const char = holdingSource ? entry.fromChar : entry.toChar;
+                return char === "" ? null : (
+                  <StaticSlot
+                    char={char}
+                    faceStyle={staticFaceStyle}
+                    height={glyphHeight}
+                    key={key}
+                    overhang={overhang}
+                    width={visibleRun?.[index - visiblePadding] ?? 0}
+                  />
+                );
+              }
+
+              if (!entry.animates) {
+                // An unchanged glyph can acquire different kerning when a
+                // neighbour changes. Only its box moves; never roll the face.
+                return (
+                  <HeldSlot
+                    animation={animation}
+                    clock={clock}
+                    epoch={epoch}
+                    faceStyle={staticFaceStyle}
+                    height={glyphHeight}
+                    key={key}
+                    overhang={overhang}
+                    toChar={entry.toChar}
+                    transitionKey={transition.key}
+                  />
+                );
+              }
+              return (
+                <RollingSlot
+                  animation={animation}
+                  clock={clock}
+                  easing={easingFn}
+                  epoch={epoch}
+                  faceStyle={faceStyle}
+                  fromChar={entry.fromChar}
                   height={glyphHeight}
                   key={key}
                   overhang={overhang}
-                  width={sizes.get(char)?.width ?? 0}
+                  toChar={entry.toChar}
+                  transitionKey={transition.key}
                 />
               );
-            }
-
-            return (
-              <RollingSlot
-                animation={animation}
-                clock={clock}
-                easing={easingFn}
-                epoch={epoch}
-                faceStyle={faceStyle}
-                fromChar={entry.fromChar}
-                height={glyphHeight}
-                key={key}
-                overhang={overhang}
-                toChar={entry.toChar}
-                transitionKey={transition.key}
-              />
-            );
-          })
-        ) : (
-          <Text numberOfLines={1} style={staticFaceStyle}>
-            {transition.settled ? settledText : fromChars.join("")}
-          </Text>
-        )}
+            })
+          ) : (
+            <Text numberOfLines={1} style={staticFaceStyle}>
+              {transition.settled ? settledText : fromText}
+            </Text>
+          )}
+        </View>
       </View>
     );
   }
@@ -683,8 +1059,118 @@ const Sizer = memo(function SizerImpl({
   );
 
   return (
-    <Text onLayout={handleLayout} style={sizerStyle}>
+    <Text
+      numberOfLines={1}
+      onLayout={handleLayout}
+      style={sizerStyle}
+      testID="slot-glyph-sizer"
+    >
       {glyph(char)}
+    </Text>
+  );
+});
+
+interface RunMeasurePassProps {
+  chars: readonly string[];
+  metricsKey: string;
+  onRunMeasured: (key: string, text: string, advances: number[]) => void;
+  sizerStyle: StyleProp<TextStyle>;
+  text: string;
+}
+
+/**
+ * Measures every prefix of a string in one hidden pass. Adjacent-prefix
+ * differences give each glyph's advance inside the whole string — kerning
+ * included — which per-glyph boxes cannot provide.
+ */
+const RunMeasurePass = memo(function RunMeasurePassImpl({
+  chars,
+  metricsKey,
+  onRunMeasured,
+  sizerStyle,
+  text,
+}: RunMeasurePassProps) {
+  const prefixes = useMemo(() => {
+    let prefix = "";
+    return chars.map((char) => {
+      // A space and a non-breaking space can have different advances.
+      // Only the isolated faces need the non-breaking placeholder.
+      prefix += char;
+      return prefix;
+    });
+  }, [chars]);
+
+  // This component is keyed by style and string. Interrupted passes
+  // release partial widths on unmount instead of accumulating in a map.
+  const pending = useRef(new Map<number, number>());
+  const onPrefixMeasured = useCallback(
+    (index: number, width: number) => {
+      const widths = pending.current;
+      if (widths.has(index)) {
+        return;
+      }
+      widths.set(index, width);
+      if (widths.size === prefixes.length) {
+        onRunMeasured(
+          metricsKey,
+          text,
+          prefixes.map(
+            (_, i) => (widths.get(i) ?? 0) - (widths.get(i - 1) ?? 0)
+          )
+        );
+      }
+    },
+    [metricsKey, onRunMeasured, prefixes, text]
+  );
+
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      pointerEvents="none"
+      style={styles.measurePass}
+    >
+      {prefixes.map((prefix, index) => (
+        <PrefixSizer
+          index={index}
+          key={index}
+          onPrefixMeasured={onPrefixMeasured}
+          prefix={prefix}
+          sizerStyle={sizerStyle}
+        />
+      ))}
+    </View>
+  );
+});
+
+interface PrefixSizerProps {
+  index: number;
+  onPrefixMeasured: (index: number, width: number) => void;
+  prefix: string;
+  sizerStyle: StyleProp<TextStyle>;
+}
+
+const PrefixSizer = memo(function PrefixSizerImpl({
+  index,
+  onPrefixMeasured,
+  prefix,
+  sizerStyle,
+}: PrefixSizerProps) {
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onPrefixMeasured(index, event.nativeEvent.layout.width);
+    },
+    [index, onPrefixMeasured]
+  );
+
+  return (
+    <Text
+      numberOfLines={1}
+      onLayout={handleLayout}
+      style={sizerStyle}
+      testID="slot-run-sizer"
+    >
+      {prefix}
     </Text>
   );
 });
@@ -746,25 +1232,16 @@ interface RollingSlotProps {
   transitionKey: number;
 }
 
-/**
- * One cell mid-roll. Every value is derived from the shared clock inside a
- * worklet, so the whole staggered timeline is declared once instead of being
- * scheduled as six animations per glyph — and the cell survives across
- * transitions rather than remounting, because only its props change.
- */
-const RollingSlot = memo(function RollingSlotImpl({
+type HeldSlotProps = Omit<RollingSlotProps, "easing" | "fromChar">;
+
+function useCellWidth({
   animation,
   clock,
-  easing,
   epoch,
-  faceStyle,
-  fromChar,
-  height,
   overhang,
-  toChar,
   transitionKey,
-}: RollingSlotProps) {
-  const slotStyle = useAnimatedStyle(() => {
+}: HeldSlotProps) {
+  return useAnimatedStyle(() => {
     const elapsed = epoch.value === transitionKey ? clock.value : 0;
     const t = localProgress(
       elapsed,
@@ -779,6 +1256,44 @@ const RollingSlot = memo(function RollingSlotImpl({
 
     return { width: width + overhang * 2 };
   }, [animation, overhang, transitionKey]);
+}
+
+const HeldSlot = memo(function HeldSlotImpl(props: HeldSlotProps) {
+  const { faceStyle, height, overhang, toChar } = props;
+  const slotStyle = useCellWidth(props);
+  return (
+    <Animated.View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.slot, { height, marginHorizontal: -overhang }, slotStyle]}
+    >
+      <Text numberOfLines={1} style={[faceStyle, styles.heldFace]}>
+        {glyph(toChar)}
+      </Text>
+    </Animated.View>
+  );
+});
+
+/**
+ * One cell mid-roll. Every value is derived from the shared clock inside a
+ * worklet, so the whole staggered timeline is declared once instead of being
+ * scheduled as six animations per glyph — and the cell survives across
+ * transitions rather than remounting, because only its props change.
+ */
+const RollingSlot = memo(function RollingSlotImpl(props: RollingSlotProps) {
+  const {
+    animation,
+    clock,
+    easing,
+    epoch,
+    faceStyle,
+    fromChar,
+    height,
+    overhang,
+    toChar,
+    transitionKey,
+  } = props;
+  const slotStyle = useCellWidth(props);
 
   const oldFaceStyle = useAnimatedStyle(() => {
     const elapsed = epoch.value === transitionKey ? clock.value : 0;
@@ -848,6 +1363,7 @@ const RollingSlot = memo(function RollingSlotImpl({
 });
 
 const styles = StyleSheet.create({
+  backing: { bottom: 0, position: "absolute", top: 0 },
   face: {
     bottom: 0,
     includeFontPadding: false,
@@ -858,6 +1374,8 @@ const styles = StyleSheet.create({
     top: 0,
   },
   heldFace: { textAlign: "center" },
+  marker: { height: 1, width: 1 },
+  mask: { overflow: "hidden" },
   measurePass: {
     flexDirection: "row",
     left: 0,
@@ -865,12 +1383,18 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 0,
   },
+  probe: {
+    flexDirection: "row",
+    height: 1,
+    opacity: 0,
+    position: "absolute",
+    width: 2,
+  },
   row: {
     alignItems: "center",
     flexDirection: "row",
     flexShrink: 1,
     minWidth: 0,
-    overflow: "hidden",
   },
   sizer: {
     includeFontPadding: false,

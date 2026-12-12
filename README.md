@@ -78,7 +78,7 @@ against one stack — the one Expo SDK 57 pins:
 ## Counters
 
 `SlotCounter` is `SlotText` with counter-shaped defaults, so the ones column
-never moves and the first tick is as fast as every later one:
+stays put as the number gains or loses digits:
 
 ```tsx
 import { SlotCounter } from "slot-text-native";
@@ -95,9 +95,9 @@ What it sets up for you:
 |---|---|
 | `align: "end"` | `99 → 100` grows a new cell on the **left**. The ones column stays put, like a real odometer. |
 | Direction follows the delta | Rising values roll up, falling values roll down. |
-| Digits pre-measured | Every digit, the locale's separators and your affixes are measured at mount, so the first tick doesn't stall. |
+| Digits pre-measured | Digit boxes, separators and affixes warm at mount. New formatted values still need a layout pass for kerning. |
 | `tabular-nums` | Equal-width digit cells, so nothing shimmies as the number changes. |
-| `restLayout: "slots"` | Cells stay mounted between ticks — no remounting on a value that updates often. |
+| `restLayout: "slots"` | Keep the previous cells visible while a new value is measured. |
 
 All of it is overridable: `options`, `restLayout`, `tabularNums`, `textStyle`.
 
@@ -215,12 +215,13 @@ No preset at all gives the library default: a springy 300 ms roll.
 |---|---|---|
 | `text` | — | The label. A change rolls to it. |
 | `options` | | Roll options. Safe to pass inline — a new object identity never re-fires a roll. |
-| `textStyle` | | Font styling. Cells are measured with it. |
-| `style` | | Style for the row container. |
+| `textStyle` | | Font and paint for the label and glyphs. Layout such as width or margin applies once to the wrapper; explicit `style` takes precedence. |
+| `style` | | Wrapper layout. Alignment and distribution position the label as a unit. For glyph spacing use `textStyle.letterSpacing`, not `gap` or `columnGap`. |
 | `controllerRef` | | Ref receiving the imperative controller. |
 | `revision` | | Change it to re-roll the *same* text. Pair with `skipUnchanged: false` for a full spin. |
 | `restLayout` | `"text"` | `"text"` is cheapest at rest; `"slots"` keeps cells mounted. See below. |
-| `warmupChars` | | Glyphs to measure at mount so the first roll starts instantly. |
+| `warmupChars` | | Pre-measure individual glyph boxes at mount. |
+| `warmupTexts` | | Pre-measure glyph boxes and kerned widths for up to 22 labels. |
 | `respectReducedMotion` | `true` | Collapse rolls to instant swaps when the OS asks. |
 | `textDirection` | `"ltr"` | Writing direction of the cell row. |
 | `liveRegion` | `false` | Announce settled text to screen readers. |
@@ -228,25 +229,44 @@ No preset at all gives the library default: a springy 300 ms roll.
 
 ### `restLayout`
 
-- **`"text"`** — one plain `<Text>` at rest. Cheapest, and native kerning is
-  preserved while the label sits still. The row re-flows into cells when a roll
-  starts, so a kerning-heavy font shifts slightly at each end of a roll.
-- **`"slots"`** — cells stay mounted. No re-flow, and repeat rolls reuse the
-  views instead of remounting them. Costs one view per character at rest, and
-  kerning is lost permanently.
+Cell advances use the font’s spacing for the whole string. Both modes use
+the same measured widths at the start and end of a roll. Layout styles
+such as `gap` apply only to the wrapper, not between individual cells.
+In a wider box, `textStyle.textAlign` (`left`, `center` or `right`) places
+the label as a unit unless you explicitly align it with `style`. With
+`textDirection="auto"`, physical left and right follow the native row's
+inherited direction after layout. A `textStyle.backgroundColor` paints
+one backing the width of the label, including any text corner radius.
+Use `style.backgroundColor` to fill the entire wrapper instead.
+
+- **`"text"`** — one plain `<Text>` at rest. Cheapest, and native pair spacing
+  is pixel-perfect while the label sits still; during a roll each glyph is
+  centred in its own cell, so individual letters can shift slightly.
+- **`"slots"`** keeps per-glyph cells at rest and while the next label is
+  measured, at the cost of one view per character at rest.
 
 `"slots"` for labels that animate often (counters, live values); `"text"` for
 labels that rarely change. `SlotCounter` picks `"slots"` for you.
 
-### `warmupChars`
+### `warmupChars` and `warmupTexts`
 
 A glyph can only roll once it's been measured, and measurement costs a layout
-pass. The initial text is measured at mount — pass whatever else the label will
-cycle through and the first roll starts on the same frame as every later one:
+pass — glyph boxes for the roll band, and each string's kerned advances for
+the cell widths. The initial text is measured at mount. To start a roll
+without another layout pass, warm the exact labels ahead of time:
 
 ```tsx
-<SlotText text={sortLabel} warmupChars="Recently addedLowest priceTop rated" />
+<SlotText
+  text={sortLabel}
+  warmupTexts={["Recently added", "Lowest price", "Top rated"]}
+/>
 ```
+
+`warmupTexts` measures both glyph boxes and prefix widths for the first 22
+distinct nonempty labels. The bounded cache reserves space for the two ends
+of a roll. Longer lists still work: extra labels measure on demand, usually
+one layout pass. Use `warmupChars` to warm individual glyph boxes when the
+full strings aren't known in advance, as in `SlotCounter`.
 
 ## Example app
 
@@ -273,10 +293,17 @@ That matters for more than allocation counts. A timer-driven stagger — one
 thread blocks on app work. Declaring the whole timeline up front and reading it
 from a UI-thread clock means the wave finishes even when JavaScript doesn't.
 
-Glyph widths come from a measured, per-style cache, so each cell resizes to the
-exact width of the glyph arriving in it, eased so a wide outgoing glyph is
-never cropped by a narrowing cell. Text is segmented with `Intl.Segmenter`, so
-ZWJ emoji (👨‍👩‍👧) and combining marks stay in one cell.
+Cell widths come from measuring every prefix of the string in one hidden pass:
+adjacent-prefix differences give each glyph's advance *inside the string*,
+including kerning. A roll uses the measured widths of both labels, subject
+to native layout rounding. Replacement cells resize together. Incoming
+tint fades do not extend the width animation of a held neighbour.
+Inserted and removed cells resize on their own staggered timelines. An inserted
+cell starts opening at its scheduled time. Its face enters `exitOffset` ms
+later (earlier for a negative offset). During a mixed roll
+the row can temporarily be wider or narrower than either
+endpoint. Text is segmented with
+`Intl.Segmenter`, so ZWJ emoji (👨‍👩‍👧) and combining marks stay in one cell.
 
 Rolls are also capped globally: when a screen-wide data change retargets more
 than 16 labels in one commit — a virtualized list re-sorting, say — the surplus
@@ -290,8 +317,10 @@ Latin/Cyrillic/Greek fonts including italics and glyphs with overhang.
 
 Known tradeoffs, inherent to any per-character slot animation:
 
-- **Kerning is lost while rolling.** Each glyph is its own box, so pairs like
-  `AV` or `To` sit slightly looser. Invisible at UI label sizes.
+- **Pair spacing can change while rolling.** Each glyph centres in its own
+  cell, so how much a tight pair like `AV` shifts depends on the font and size.
+  Measuring the advances preserves the pair’s overall width, not the exact
+  position of each letter.
 - **Ligatures won't form** — `fi`, `fl` and coding ligatures stay separate.
 - **Joined scripts are unsupported.** Arabic, Devanagari and other shaping
   scripts need contextual letterforms across the whole string.
@@ -319,6 +348,12 @@ Same options and defaults, with these deliberate divergences:
    Swapping wide and narrow letters no longer pushes neighbouring views around.
 6. **Interruptions skip unpainted labels** so waiting for a native layout pass
    never makes an outdated value flash on screen.
+7. **Cell widths ride the glyph wave.** Upstream opens a growing cell on a
+   fixed early timer and holds a shrinking cell wide until 55% before closing
+   late, so on a length change the row's total width overshoots, hangs, then
+   snaps into place — visible layout shift on counters. Here a removed cell
+   narrows during its exit, and an inserted cell opens on its glyph’s schedule
+   independently of the incoming face’s `exitOffset`.
 
 ## Credits
 

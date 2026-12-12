@@ -48,6 +48,7 @@ mock.module("react-native", () => ({
   AccessibilityInfo: {
     announceForAccessibility: () => undefined,
   },
+  I18nManager: { isRTL: false },
   Platform: { OS: "ios" },
   processColor: (color: string) => {
     if (color === "#ff0000") {

@@ -23,8 +23,9 @@ const measure = (renderer: ReactTestRenderer) => {
     for (const sizer of renderer.root.findAll(
       (node) => typeof node.props?.onLayout === "function"
     )) {
+      const label = String(sizer.props.children ?? "");
       sizer.props.onLayout({
-        nativeEvent: { layout: { height: 20, width: 10 } },
+        nativeEvent: { layout: { height: 20, width: 10 * label.length } },
       });
     }
     jest.advanceTimersByTime(1);
@@ -130,6 +131,8 @@ describe("SlotCounter", () => {
     act(() => {
       renderer.update(<SlotCounter locale="en-US" value={2} />);
     });
+    // One layout pass measures the new string's kerned advances.
+    measure(renderer);
     // "up" parks the incoming glyph below the cell (positive Y).
     expect(incomingTranslateY(renderer)).toBeGreaterThan(0);
 
@@ -137,6 +140,7 @@ describe("SlotCounter", () => {
       jest.advanceTimersByTime(2000);
       renderer.update(<SlotCounter locale="en-US" value={1} />);
     });
+    measure(renderer);
     expect(incomingTranslateY(renderer)).toBeLessThan(0);
   });
 
@@ -148,6 +152,7 @@ describe("SlotCounter", () => {
     act(() => {
       renderer.update(<SlotCounter locale="en-US" value={100} />);
     });
+    measure(renderer);
 
     const cells = renderer.root.findAll(
       (node) => hostType(node) === "AnimatedView"
@@ -189,6 +194,7 @@ describe("SlotCounter", () => {
         />
       );
     });
+    measure(renderer);
 
     const cells = renderer.root.findAll(
       (node) => hostType(node) === "AnimatedView"

@@ -35,7 +35,7 @@ export interface SlotOptions {
    * the UI thread, so a plain function must be a worklet.
    */
   easing?: EasingFunction | EasingFunctionFactory;
-  /** How long the incoming glyph trails the outgoing one, in ms. */
+  /** Incoming glyph delay in ms. Negative values make it lead the exit. */
   exitOffset?: number;
   /** Interrupt a running roll, or queue the latest call until it finishes. */
   interrupt?: boolean;
@@ -119,14 +119,15 @@ export type SlotTextControllerRef = RefObject<SlotTextController | null>;
 /**
  * How the label lays out when nothing is rolling.
  *
+ * Both modes use the same measured string advances. Individual letters can
+ * still move slightly when a font shapes them differently in isolation.
+ *
  * - "text" (default): one plain `<Text>`. Cheapest at rest and keeps native
- *   kerning, but the row re-flows to per-glyph cells when a roll starts, so a
- *   kerning-heavy font shifts slightly at the start and end of each roll.
- * - "slots": the per-glyph cells stay mounted. Matches the web library exactly
- *   — no re-flow, and repeat rolls reuse the mounted views instead of
- *   remounting them — at the cost of one view per character at rest, and
- *   kerning is lost permanently. Prefer it for labels that animate often
- *   (counters, live values) and "text" for labels that rarely change.
+ *   pair spacing while the label sits still.
+ * - "slots": keep measured cells at rest and while new labels are being
+ *   measured, at the cost of one view per character at rest. Prefer it for
+ *   labels that animate often (counters, live values) and "text" for labels
+ *   that rarely change.
  */
 export type SlotRestLayout = "slots" | "text";
 
@@ -184,6 +185,7 @@ export interface SlotTextProps {
    * the web library's revision contract. Text changes always roll regardless.
    */
   revision?: number | string;
+  /** Wrapper layout. For glyph spacing use textStyle.letterSpacing, not gap. */
   style?: StyleProp<ViewStyle>;
   testID?: string;
   text: string;
@@ -194,11 +196,19 @@ export interface SlotTextProps {
    * what right-to-left text itself needs.
    */
   textDirection?: "auto" | "ltr" | "rtl";
+  /** Font and paint for measurement and display. View layout applies once
+   * to the wrapper, with explicit `style` taking precedence. */
   textStyle?: StyleProp<TextStyle>;
   /**
-   * Extra glyphs to measure at mount alongside the initial text, so the first
-   * roll starts immediately instead of waiting a layout pass. Pass the set the
-   * label will cycle through — "0123456789" for a counter, "$.,%" for money.
+   * Extra glyph boxes to measure at mount, e.g. "0123456789" for a counter.
+   * An unseen string still needs a layout pass to measure kerning. For
+   * known labels, use warmupTexts to measure those advances too.
    */
   warmupChars?: string;
+  /**
+   * Pre-measure both glyphs and kerned advances for the first 22 distinct
+   * nonempty labels. Extra labels are measured on demand. No need to repeat
+   * these characters in warmupChars.
+   */
+  warmupTexts?: readonly string[];
 }

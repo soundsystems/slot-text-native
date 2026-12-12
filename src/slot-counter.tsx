@@ -19,8 +19,8 @@ interface Tracked {
  * A number that rolls like an odometer.
  *
  * Everything here is `SlotText` with counter-shaped defaults: cells align from
- * the right so the ones column never moves, digits are measured up front so
- * the first tick is as fast as the rest, tabular figures keep every cell the
+ * the right so the ones column stays put, digit boxes warm up at mount while
+ * new strings measure on demand, tabular figures keep every digit the
  * same width, and the roll direction follows whether the value went up or
  * down. Every default is overridable.
  */
@@ -85,7 +85,7 @@ export const SlotCounter = memo(function SlotCounterImpl({
     [options, tracked.direction]
   );
 
-  // Every glyph the counter can ever show, measured at mount: the digits, the
+  // Warm likely glyphs without assuming all formatted strings are known: digits,
   // separators this locale actually emits, and the caller's affixes.
   const resolvedWarmup = useMemo(
     () =>

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 — 2026-12-12
+
+- Rolls now use the measured spacing of each label, including kerning and
+  spaces. Width, margins and alignment apply to the label as a whole.
+- Inserted and removed cells resize on their own schedules for smoother
+  counters when a value gains or loses digits.
+- Use `warmupTexts` to pre-measure up to 22 labels, including their glyphs
+  and kerning. Other labels are measured on demand.
+
 ## 0.1.1 — 2026-12-12
 
 - Superseded labels no longer flash while glyphs are still being measured.
