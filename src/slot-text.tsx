@@ -97,32 +97,43 @@ export function __resetActiveRollsForTesting() {
 // Rolling faces share clip relief with their neighbours. Painting a fill on
 // any one of those widened faces would cover the glyph beside it. Draw the
 // label background once behind the ink, inside the relief, not on the row.
-const BACKING_PROPERTY =
-  /^(?:background|border.*Radius$|borderCurve$|overflow$)/;
+const BACKING_PROPERTY = /^(?:background|border|experimental_backgroundImage$)/;
+const CORNER_PROPERTY = /^border(?:.*Radius|Curve)$/;
 const TEXT_PROPERTY =
-  /^(?:font|text|background|shadow|boxShadow$|opacity$|color$|includeFontPadding$|letterSpacing$|lineHeight$|userSelect$|verticalAlign$|writingDirection$)/;
+  /^(?:font|text|shadow|boxShadow$|color$|includeFontPadding$|letterSpacing$|lineHeight$|userSelect$|verticalAlign$|writingDirection$)/;
 
 function splitTextStyle(style: StyleProp<TextStyle>) {
   const typography: TextStyle = {};
   const layout: ViewStyle = {};
   const flat = StyleSheet.flatten(style) ?? {};
-  const backing: ViewStyle | null =
-    flat.backgroundColor !== undefined || "experimental_backgroundImage" in flat
-      ? { opacity: flat.opacity }
-      : null;
-  for (const [key, value] of Object.entries(flat)) {
-    if (
-      backing &&
-      (BACKING_PROPERTY.test(key) || key === "experimental_backgroundImage")
-    ) {
-      Object.assign(backing, { [key]: value });
+  const { opacity, overflow, ...properties } = flat;
+  let backing: ViewStyle | undefined;
+  const corners: ViewStyle = {};
+  for (const [key, value] of Object.entries(properties)) {
+    if (BACKING_PROPERTY.test(key)) {
+      if (value !== undefined) {
+        backing = Object.assign(backing ?? {}, { [key]: value });
+        if (CORNER_PROPERTY.test(key)) {
+          Object.assign(corners, { [key]: value });
+        }
+      }
       continue;
     }
     Object.assign(TEXT_PROPERTY.test(key) ? typography : layout, {
       [key]: value,
     });
   }
-  return { backing, layout, typography };
+  const compositeAlpha =
+    typeof opacity === "number" ? opacity > 0 && opacity < 1 : !!opacity;
+  return {
+    backing,
+    compositeAlpha,
+    corners,
+    layout,
+    opacity,
+    overflow,
+    typography,
+  };
 }
 
 // Physical text alignment follows the writing direction of the row. Place
@@ -258,7 +269,11 @@ export const SlotText: ForwardRefExoticComponent<
   ) => {
     const {
       backing,
+      compositeAlpha,
+      corners,
       layout,
+      opacity,
+      overflow,
       typography: flattenedTextStyle,
     } = useMemo(() => splitTextStyle(textStyle), [textStyle]);
     const baseColor =
@@ -845,14 +860,23 @@ export const SlotText: ForwardRefExoticComponent<
     // The label is the wrapper's sole in-flow child. It should align as a
     // unit, not redistribute space when a zero-width outgoing cell unmounts.
     // Equal, opposite relief protects ink without changing the advance.
+    // Only a caller's explicit clip trims the relief at the intrinsic label
+    // edge. The animation's normal mask still protects the surrounding layout.
+    const clipToLabel = overflow === "hidden";
+    const edgeRelief = clipToLabel ? 0 : overhang;
     const maskStyle = useMemo<StyleProp<ViewStyle>>(
       () => [
         styles.row,
         styles.mask,
         clipAnchor ? { justifyContent: clipAnchor } : null,
-        { marginHorizontal: -overhang, paddingHorizontal: overhang },
+        clipToLabel ? corners : null,
+        {
+          marginHorizontal: -edgeRelief,
+          opacity,
+          paddingHorizontal: edgeRelief,
+        },
       ],
-      [clipAnchor, overhang]
+      [clipAnchor, clipToLabel, corners, edgeRelief, opacity]
     );
 
     return (
@@ -897,7 +921,12 @@ export const SlotText: ForwardRefExoticComponent<
             />
           </View>
         ) : null}
-        <View style={maskStyle}>
+        <View
+          // Android otherwise applies alpha to overlapping descendants one by
+          // one, instead of compositing the backing and ink as one label.
+          needsOffscreenAlphaCompositing={compositeAlpha}
+          style={maskStyle}
+        >
           {backing ? (
             <View
               accessibilityElementsHidden
@@ -906,7 +935,7 @@ export const SlotText: ForwardRefExoticComponent<
               style={[
                 styles.backing,
                 backing,
-                { left: overhang, right: overhang },
+                { left: edgeRelief, right: edgeRelief },
               ]}
               testID="slot-label-backing"
             />

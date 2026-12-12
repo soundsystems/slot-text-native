@@ -1137,21 +1137,33 @@ for (const restLayout of ["text", "slots"] as const) {
       opacity: 0.5,
       textShadowColor: "purple",
     };
-    const renderer = render(
+    const label = (selected: boolean) => (
       <SlotText
         controllerRef={ref}
         restLayout={restLayout}
-        style={{ backgroundColor: "blue", width: 120 }}
+        style={{ backgroundColor: "blue", opacity: 0.8, width: 120 }}
         text="AV"
-        textStyle={paint}
+        textStyle={{
+          ...paint,
+          backgroundColor: selected ? paint.backgroundColor : undefined,
+          borderColor: "red",
+          borderRadius: 8,
+          borderWidth: 1,
+          overflow: "hidden",
+        }}
         warmupTexts={["AX"]}
       />
     );
-    const check = () => {
+    const renderer = render(label(true));
+    const check = (selected: boolean) => {
       const wrapper = renderer.root.find((n) => n.props.accessible);
       const row = Object.assign({}, ...wrapper.props.style);
       expect(row.backgroundColor).toBe("blue");
-      expect(row.opacity).toBeUndefined();
+      expect(row.opacity).toBe(0.8);
+      expect(row.borderColor).toBeUndefined();
+      expect(row.borderRadius).toBeUndefined();
+      expect(row.borderWidth).toBeUndefined();
+      expect(row.overflow).toBeUndefined();
       const faces = renderer.root.findAll(
         (n) =>
           ["AnimatedText", "Text"].includes(hostType(n)) && !n.props.onLayout
@@ -1159,27 +1171,44 @@ for (const restLayout of ["text", "slots"] as const) {
       for (const face of faces) {
         const ink = Object.assign({}, ...face.props.style.flat());
         expect(ink).toMatchObject({
-          opacity: paint.opacity,
           textShadowColor: paint.textShadowColor,
         });
         expect(ink.backgroundColor).toBeUndefined();
+        expect(ink.opacity).toBeUndefined();
       }
       const fill = renderer.root.find(
         (n) => n.props.testID === "slot-label-backing"
       );
       expect(Object.assign({}, ...fill.props.style)).toMatchObject({
-        backgroundColor: paint.backgroundColor,
-        opacity: paint.opacity,
+        borderColor: "red",
+        borderRadius: 8,
+        borderWidth: 1,
       });
+      expect(Object.assign({}, ...fill.props.style).backgroundColor).toBe(
+        selected ? paint.backgroundColor : undefined
+      );
+      expect(Object.assign({}, ...fill.props.style).opacity).toBeUndefined();
+      const group = fill.parent;
+      expect(Object.assign({}, ...(group?.props.style ?? []))).toMatchObject({
+        borderRadius: 8,
+        opacity: 0.5,
+        overflow: "hidden",
+      });
+      expect(group?.props.needsOffscreenAlphaCompositing).toBe(true);
       return faces.map((n) => n.props.children);
     };
     for (const n of renderer.root.findAll((node) => !!node.props.onLayout)) {
       expect(Object.assign({}, ...n.props.style).opacity).toBe(0);
     }
     measure(renderer);
-    expect(check().join("")).toBe("AV");
+    expect(check(true).join("")).toBe("AV");
+    act(() => renderer.update(label(false)));
+    expect(check(false).join("")).toBe("AV");
+    act(() => renderer.update(label(true)));
     act(() => ref.current?.set("AX"));
-    expect(check().join("")).toBe("AVX");
+    expect(check(true).join("")).toBe("AVX");
+    act(() => renderer.update(label(false)));
+    expect(check(false).join("")).toBe("AVX");
     act(() => renderer.unmount());
   });
 }
@@ -1235,7 +1264,6 @@ for (const restLayout of ["text", "slots"] as const) {
           backgroundColor: "gold",
           borderRadius: 8,
           opacity: 0.5,
-          overflow: "hidden",
         }}
         warmupTexts={["ii"]}
       />
@@ -1273,8 +1301,6 @@ for (const restLayout of ["text", "slots"] as const) {
         backgroundColor: "gold",
         borderRadius: 8,
         left: relief,
-        opacity: 0.5,
-        overflow: "hidden",
         position: "absolute",
         right: relief,
       });
