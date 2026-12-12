@@ -694,38 +694,139 @@ describe("pre-measurement under pressure", () => {
   });
 });
 
-it("keeps held cells stationary while interpolating their changed kerning", () => {
+for (const [source, target] of [
+  ["AV", "XV"],
+  ["AV", "V"],
+  ["V", "AV"],
+] as const) {
+  it(`interpolates held V during ${source} to ${target}`, () => {
+    jest.useFakeTimers();
+    const ref = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText
+        controllerRef={ref}
+        options={{ align: "end", skipUnchanged: true }}
+        text={source}
+        warmupTexts={[target]}
+      />
+    );
+    act(() => {
+      for (const n of renderer.root.findAll(
+        (node) => typeof node.props?.onLayout === "function"
+      )) {
+        const label = String(n.props.children);
+        const width = label === "AV" ? 17 : 10 * label.length;
+        n.props.onLayout({ nativeEvent: { layout: { height: 20, width } } });
+      }
+      jest.advanceTimersByTime(1);
+    });
+    act(() => ref.current?.set(target));
+    const [held] = renderer.root.findAll(
+      (n) => hostType(n) === "Text" && n.props.children === "V"
+    );
+    const box = Object.assign({}, ...(held.parent?.props.style ?? []));
+    expect(box.width + box.marginHorizontal * 2).toBe(source === "V" ? 10 : 7);
+    expect(
+      slotsOf(renderer)
+        .flatMap((slot) => slot.findAll((n) => hostType(n) === "AnimatedText"))
+        .map((n) => n.props.children)
+    ).toEqual(target === "XV" ? ["A", "X"] : ["A"]);
+    const cell = renderer.root
+      .findAll(
+        (n) =>
+          n.props.toChar === "V" && !n.props.fromChar && !!n.props.animation
+      )
+      .at(-1);
+    if (!cell || typeof cell.type === "string") {
+      throw new Error("Missing held slot");
+    }
+    const { widthDelay, widthDuration } = cell.props.animation;
+    expect(widthDuration).toBeGreaterThan(1);
+    const advance = (progress: number) => {
+      const frame = render(
+        createElement(cell.type, {
+          ...cell.props,
+          clock: { value: widthDelay + progress * widthDuration },
+          epoch: { value: cell.props.transitionKey },
+        })
+      );
+      const [inner] = slotsOf(frame);
+      const style = Object.assign({}, ...inner.props.style);
+      act(() => frame.unmount());
+      return style.width + 2 * style.marginHorizontal;
+    };
+    const mid = advance(0.5);
+    expect(mid).toBeGreaterThan(7);
+    expect(mid).toBeLessThan(10);
+    expect(advance(1)).toBe(target === "AV" ? 7 : 10);
+    act(() => renderer.unmount());
+  });
+}
+
+it("keeps the measured source cells while an uncached destination is measured", () => {
+  jest.useFakeTimers();
+  const renderer = render(
+    <SlotText restLayout="slots" text="11" warmupChars="2" />
+  );
+  measure(renderer);
+  const cells = () =>
+    renderer.root.findAll((n) => hostType(n) === "Text" && !n.props.onLayout);
+  const before = cells();
+  expect(before.map((n) => n.props.children)).toEqual(["1", "1"]);
+  act(() =>
+    renderer.update(<SlotText restLayout="slots" text="12" warmupChars="2" />)
+  );
+  expect(cells()[0]).toBe(before[0]);
+  expect(cells()[1]).toBe(before[1]);
+  expect(plainTextOf(renderer)).toBe("11");
+  measure(renderer);
+  expect(slotsOf(renderer).length).toBeGreaterThan(0);
+  act(() => renderer.unmount());
+});
+
+it("keeps the full outgoing mask as a wide trailing glyph slowly exits", () => {
   jest.useFakeTimers();
   const ref = createRef<SlotTextController>();
   const renderer = render(
     <SlotText
       controllerRef={ref}
-      options={{ skipUnchanged: true }}
-      text="AV"
-      warmupChars="X"
-      warmupTexts={["XV"]}
+      options={{
+        bounce: 0,
+        duration: 400,
+        easing: (t: number) => t ** 3,
+        stagger: 0,
+      }}
+      text="AW"
+      warmupTexts={["A"]}
     />
   );
-  act(() => {
-    for (const n of renderer.root.findAll(
-      (node) => typeof node.props?.onLayout === "function"
-    )) {
-      const label = String(n.props.children);
-      const width = label === "AV" ? 17 : 10 * label.length;
-      n.props.onLayout({ nativeEvent: { layout: { height: 20, width } } });
-    }
-    jest.advanceTimersByTime(1);
-  });
-  act(() => ref.current?.set("XV"));
-  const [held] = renderer.root.findAll(
-    (n) => hostType(n) === "Text" && n.props.children === "V"
+  measure(renderer, { height: 24, width: 20 });
+  act(() => ref.current?.set("A"));
+  const slot = renderer.root
+    .findAll((n) => n.props.fromChar === "W" && !!n.props.animation)
+    .at(-1);
+  if (!slot || typeof slot.type === "string") {
+    throw new Error("Missing removal");
+  }
+  const frame = render(
+    createElement(slot.type, {
+      ...slot.props,
+      clock: { value: 150 },
+      epoch: { value: slot.props.transitionKey },
+    })
   );
-  const box = Object.assign({}, ...(held.parent?.props.style ?? []));
-  expect(box.width + box.marginHorizontal * 2).toBe(7);
-  expect(
-    slotsOf(renderer)
-      .flatMap((slot) => slot.findAll((n) => hostType(n) === "AnimatedText"))
-      .map((n) => n.props.children)
-  ).toEqual(["A", "X"]);
-  act(() => renderer.unmount());
+  const [cell] = slotsOf(frame);
+  const [face] = cell.findAll((n) => hostType(n) === "AnimatedText");
+  expect(Math.abs(face.props.style.at(-1).transform[0].translateY)).toBeCloseTo(
+    3
+  );
+  const box = Object.assign({}, ...cell.props.style);
+  expect(box.width + 2 * box.marginHorizontal).toBeLessThan(20);
+  expect(box.width).toBeGreaterThanOrEqual(20);
+  const [row] = renderer.root.findAll((n) => hostType(n) === "View");
+  expect(row.props.style[1].paddingHorizontal).toBe(-box.marginHorizontal);
+  act(() => {
+    frame.unmount();
+    renderer.unmount();
+  });
 });

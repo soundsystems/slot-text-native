@@ -124,10 +124,10 @@ export type SlotTextControllerRef = RefObject<SlotTextController | null>;
  *
  * - "text" (default): one plain `<Text>`. Cheapest at rest and keeps native
  *   pair spacing while the label sits still.
- * - "slots": the per-glyph cells stay mounted, so repeat rolls reuse the
- *   mounted views instead of remounting them, at the cost of one view per
- *   character at rest. Prefer it for labels that animate often (counters,
- *   live values) and "text" for labels that rarely change.
+ * - "slots": keep measured cells at rest and while new labels are being
+ *   measured, at the cost of one view per character at rest. Prefer it for
+ *   labels that animate often (counters, live values) and "text" for labels
+ *   that rarely change.
  */
 export type SlotRestLayout = "slots" | "text";
 
@@ -197,9 +197,9 @@ export interface SlotTextProps {
   textDirection?: "auto" | "ltr" | "rtl";
   textStyle?: StyleProp<TextStyle>;
   /**
-   * Extra glyphs to measure at mount alongside the initial text, so the first
-   * roll starts immediately instead of waiting a layout pass. Pass the set the
-   * label will cycle through — "0123456789" for a counter, "$.,%" for money.
+   * Extra glyph boxes to measure at mount, e.g. "0123456789" for a counter.
+   * An unseen string still needs a layout pass to measure kerning. For
+   * known labels, use warmupTexts to measure those advances too.
    */
   warmupChars?: string;
   /**

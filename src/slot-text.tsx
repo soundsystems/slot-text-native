@@ -415,23 +415,38 @@ export const SlotText: ForwardRefExoticComponent<
       toChars,
     } = transition.plan;
 
-    // Warm-up glyphs are measured at mount alongside the initial text, so the
-    // first roll starts on the same frame as every later one instead of
-    // stalling a layout pass behind the measure pass.
+    // End-aligned plans pad the shorter side at the front with empty cells;
+    // advances index against the real string, so cells skip the padding.
+    const fromText = useMemo(() => fromChars.join(""), [fromChars]);
+    const toText = useMemo(() => toChars.join(""), [toChars]);
+    const padFrom = countLeadingEmpty(fromChars);
+    const padTo = countLeadingEmpty(toChars);
+    const fromRun = fromText === "" ? EMPTY_ADVANCES : runs.get(fromText);
+    const toRun = toText === "" ? EMPTY_ADVANCES : runs.get(toText);
     const warmRuns = useMemo(() => {
       // Never request more runs than can stay resident: otherwise each
       // completed measure pass evicts a label that needs measuring again.
+      const planned = new Map([
+        [fromText, fromChars],
+        [toText, toChars],
+      ]);
       const labels = new Map<string, string[]>();
       for (const label of warmupTexts ?? []) {
         if (label !== "" && !labels.has(label)) {
-          labels.set(label, splitGraphemes(label));
+          const endpoint = planned.get(label);
+          labels.set(
+            label,
+            endpoint
+              ? endpoint.filter((char) => char !== "")
+              : splitGraphemes(label)
+          );
         }
         if (labels.size === MAX_CACHED_RUNS - 2) {
           break;
         }
       }
       return labels;
-    }, [warmupTexts]);
+    }, [fromChars, fromText, toChars, toText, warmupTexts]);
     const warmupList = useMemo(
       () => [
         ...(warmupChars ? splitGraphemes(warmupChars) : []),
@@ -460,14 +475,6 @@ export const SlotText: ForwardRefExoticComponent<
       return [...wanted].filter((char) => !sizes.has(char));
     }, [involvedChars, sizes, warmupList]);
 
-    // End-aligned plans pad the shorter side at the front with empty cells;
-    // advances index against the real string, so cells skip the padding.
-    const fromText = useMemo(() => fromChars.join(""), [fromChars]);
-    const toText = useMemo(() => toChars.join(""), [toChars]);
-    const padFrom = countLeadingEmpty(fromChars);
-    const padTo = countLeadingEmpty(toChars);
-    const fromRun = fromText === "" ? EMPTY_ADVANCES : runs.get(fromText);
-    const toRun = toText === "" ? EMPTY_ADVANCES : runs.get(toText);
     // The roll gates on the advances of the two strings it is between;
     // warm-up texts measure alongside without gating anything.
     const neededRunTexts = useMemo(
@@ -542,26 +549,38 @@ export const SlotText: ForwardRefExoticComponent<
       }
       const maxTilt = planOptions.bounce * DEGREES_PER_BOUNCE;
       const tiltReach = (glyphHeight * Math.sin((maxTilt * Math.PI) / 180)) / 2;
-      // The advance may shrink before a late outgoing glyph has moved.
-      // Size the horizontal mask for the widest face at either endpoint,
-      // preserving equal negative margins and relief at the row edges.
+      // Even when an advance closes to zero, a slowly easing face can
+      // still be on screen. Reserve room for the wider ink box at the
+      // narrowest point, including inserted, removed and kerned cells.
       let widthDeficit = 0;
       if (rolling) {
-        for (const entry of entries) {
-          if (entry.animates && entry.fromChar && entry.toChar) {
-            const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
-            const toWidth = sizes.get(entry.toChar)?.width ?? 0;
-            widthDeficit = Math.max(
-              widthDeficit,
-              Math.abs(fromWidth - toWidth)
-            );
-          }
+        for (const [index, entry] of entries.entries()) {
+          const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
+          const toWidth = sizes.get(entry.toChar)?.width ?? 0;
+          const narrowest = Math.min(
+            fromRun?.[index - padFrom] ?? 0,
+            toRun?.[index - padTo] ?? 0
+          );
+          widthDeficit = Math.max(
+            widthDeficit,
+            Math.max(fromWidth, toWidth) - narrowest
+          );
         }
       }
       return Math.ceil(
         tiltReach + glyphHeight * INK_BLEED_RATIO + widthDeficit / 2
       );
-    }, [entries, glyphHeight, planOptions.bounce, rolling, sizes]);
+    }, [
+      entries,
+      fromRun,
+      glyphHeight,
+      padFrom,
+      padTo,
+      planOptions.bounce,
+      rolling,
+      sizes,
+      toRun,
+    ]);
 
     const animations = useMemo<(GlyphAnimation | null)[]>(() => {
       if (!rolling) {
@@ -680,7 +699,33 @@ export const SlotText: ForwardRefExoticComponent<
       [overhang, style, textDirection]
     );
 
-    const showSlots = rolling || (restLayout === "slots" && measured);
+    const { holdingSource, showSlots, visibleRun, visiblePadding } =
+      useMemo(() => {
+        // While a new run is being measured, keep the previously painted
+        // slots. Plain text would remount the outgoing cells.
+        const hold =
+          restLayout === "slots" &&
+          !(transition.settled || rolling) &&
+          fromRun !== undefined &&
+          fromChars.every((char) => char === "" || sizes.has(char));
+        return {
+          holdingSource: hold,
+          showSlots: rolling || (restLayout === "slots" && (measured || hold)),
+          visiblePadding: hold ? padFrom : padTo,
+          visibleRun: hold ? fromRun : toRun,
+        };
+      }, [
+        fromChars,
+        fromRun,
+        measured,
+        padFrom,
+        padTo,
+        restLayout,
+        rolling,
+        sizes,
+        toRun,
+        transition.settled,
+      ]);
 
     return (
       <View
@@ -713,10 +758,10 @@ export const SlotText: ForwardRefExoticComponent<
         {showSlots ? (
           entries.map((entry, index) => {
             const animation = rolling ? animations[index] : null;
-            const key = `slot-${index}`;
+            const key = `slot-${index - visiblePadding}`;
 
             if (!animation) {
-              const char = entry.toChar;
+              const char = holdingSource ? entry.fromChar : entry.toChar;
               return char === "" ? null : (
                 <StaticSlot
                   char={char}
@@ -724,7 +769,7 @@ export const SlotText: ForwardRefExoticComponent<
                   height={glyphHeight}
                   key={key}
                   overhang={overhang}
-                  width={toRun?.[index - padTo] ?? 0}
+                  width={visibleRun?.[index - visiblePadding] ?? 0}
                 />
               );
             }
@@ -764,7 +809,7 @@ export const SlotText: ForwardRefExoticComponent<
           })
         ) : (
           <Text numberOfLines={1} style={staticFaceStyle}>
-            {transition.settled ? settledText : fromChars.join("")}
+            {transition.settled ? settledText : fromText}
           </Text>
         )}
       </View>

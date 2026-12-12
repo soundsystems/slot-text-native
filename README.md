@@ -78,7 +78,7 @@ against one stack — the one Expo SDK 57 pins:
 ## Counters
 
 `SlotCounter` is `SlotText` with counter-shaped defaults, so the ones column
-never moves and the first tick is as fast as every later one:
+stays put as the number gains or loses digits:
 
 ```tsx
 import { SlotCounter } from "slot-text-native";
@@ -95,9 +95,9 @@ What it sets up for you:
 |---|---|
 | `align: "end"` | `99 → 100` grows a new cell on the **left**. The ones column stays put, like a real odometer. |
 | Direction follows the delta | Rising values roll up, falling values roll down. |
-| Digits pre-measured | Every digit, the locale's separators and your affixes are measured at mount, so the first tick doesn't stall. |
+| Digits pre-measured | Digit boxes, separators and affixes warm at mount. New formatted values still need a layout pass for kerning. |
 | `tabular-nums` | Equal-width digit cells, so nothing shimmies as the number changes. |
-| `restLayout: "slots"` | Cells stay mounted between ticks — no remounting on a value that updates often. |
+| `restLayout: "slots"` | Keep the previous cells visible while a new value is measured. |
 
 All of it is overridable: `options`, `restLayout`, `tabularNums`, `textStyle`.
 
@@ -236,8 +236,8 @@ starts or settles, in either mode.
 - **`"text"`** — one plain `<Text>` at rest. Cheapest, and native pair spacing
   is pixel-perfect while the label sits still; during a roll each glyph is
   centred in its own cell, a sub-pixel nudge per letter.
-- **`"slots"`** — cells stay mounted. Repeat rolls reuse the views instead of
-  remounting them, at the cost of one view per character at rest.
+- **`"slots"`** keeps per-glyph cells at rest and while the next label is
+  measured, at the cost of one view per character at rest.
 
 `"slots"` for labels that animate often (counters, live values); `"text"` for
 labels that rarely change. `SlotCounter` picks `"slots"` for you.
@@ -246,8 +246,8 @@ labels that rarely change. `SlotCounter` picks `"slots"` for you.
 
 A glyph can only roll once it's been measured, and measurement costs a layout
 pass — glyph boxes for the roll band, and each string's kerned advances for
-the cell widths. The initial text is measured at mount; pass whatever else the
-label will cycle through and every roll starts on the same frame:
+the cell widths. The initial text is measured at mount. To start a roll
+without another layout pass, warm the exact labels ahead of time:
 
 ```tsx
 <SlotText
@@ -290,9 +290,10 @@ from a UI-thread clock means the wave finishes even when JavaScript doesn't.
 Cell widths come from measuring every prefix of the string in one hidden pass:
 adjacent-prefix differences give each glyph's advance *inside the string*,
 kerning included, so the summed cells reproduce the kerned width exactly and a
-roll never re-flows the row. Each cell resizes to the advance of the glyph
-arriving in it, eased over the glyph's own slide window so the total width
-glides monotonically between the two texts. Text is segmented with
+roll starts and ends at the measured widths. Replacement cells resize together.
+Inserted and removed cells resize on their own slide windows, so when a roll
+mixes these changes the row can temporarily be wider or narrower than either
+endpoint. Text is segmented with
 `Intl.Segmenter`, so ZWJ emoji (👨‍👩‍👧) and combining marks stay in one cell.
 
 Rolls are also capped globally: when a screen-wide data change retargets more

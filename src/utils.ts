@@ -169,8 +169,8 @@ export interface WidthTiming {
  * lateral clipping at the cost of the ROW's total width lurching: it expands
  * past both endpoints early in a roll, then snaps back near the end, which
  * reads as layout shift on counters whose length changes. Syncing width to
- * the glyph's own motion makes the total width glide monotonically from old
- * to new with the stagger wave. A growing cell still finishes opening before
+ * the glyph's own motion avoids those fixed timers; mixed insertions and
+ * replacements may still overshoot. A growing cell finishes opening before
  * its glyph lands (the glyph trails by `exitOffset`), and a shrinking cell
  * narrows exactly while its glyph slides out of the band.
  */

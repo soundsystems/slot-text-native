@@ -171,6 +171,14 @@ describe("buildTransitionPlan width windows", () => {
       delay: inserted?.timing.base,
       duration: inserted?.timing.duration,
     });
+    const [removed] = buildTransitionPlan("100", "99", {
+      align: "end",
+    }).entries;
+    expect(removed?.toChar).toBe("");
+    expect(removed?.width).toEqual({
+      delay: removed?.timing.base,
+      duration: removed?.timing.duration,
+    });
   });
 });
 
