@@ -21,6 +21,7 @@ import {
   Text,
   type TextStyle,
   View,
+  type ViewStyle,
 } from "react-native";
 import Animated, {
   Easing,
@@ -110,6 +111,20 @@ interface GlyphMetrics {
 // Strings whose advances stay cached per text style. Counters mint a new
 // string every tick. Reserve both endpoints, then cache recent extras.
 const MAX_CACHED_RUNS = 24;
+
+function restingDeficit(
+  sizes: ReadonlyMap<string, GlyphSize>,
+  chars: readonly string[],
+  advances: readonly number[],
+  padding: number
+) {
+  let deficit = 0;
+  for (const [i, advance] of advances.entries()) {
+    const width = sizes.get(chars[i + padding] ?? "")?.width ?? 0;
+    deficit = Math.max(deficit, width - advance);
+  }
+  return deficit;
+}
 
 interface TransitionState {
   key: number;
@@ -426,27 +441,19 @@ export const SlotText: ForwardRefExoticComponent<
     const warmRuns = useMemo(() => {
       // Never request more runs than can stay resident: otherwise each
       // completed measure pass evicts a label that needs measuring again.
-      const planned = new Map([
-        [fromText, fromChars],
-        [toText, toChars],
-      ]);
+      // The warm set is independent of the transition plan. Segment it once
+      // per input list, never again just because a new roll started.
       const labels = new Map<string, string[]>();
       for (const label of warmupTexts ?? []) {
         if (label !== "" && !labels.has(label)) {
-          const endpoint = planned.get(label);
-          labels.set(
-            label,
-            endpoint
-              ? endpoint.filter((char) => char !== "")
-              : splitGraphemes(label)
-          );
+          labels.set(label, splitGraphemes(label));
         }
         if (labels.size === MAX_CACHED_RUNS - 2) {
           break;
         }
       }
       return labels;
-    }, [fromChars, fromText, toChars, toText, warmupTexts]);
+    }, [warmupTexts]);
     const warmupList = useMemo(
       () => [
         ...(warmupChars ? splitGraphemes(warmupChars) : []),
@@ -506,8 +513,18 @@ export const SlotText: ForwardRefExoticComponent<
       () => [...wantedRuns].filter(([value]) => !runs.has(value)),
       [runs, wantedRuns]
     );
+    // A native layout event can outlive its measurement pass. Use only the
+    // committed working set so a retired run cannot evict a live endpoint.
+    const committedRuns = useRef(wantedRuns);
+    useLayoutEffect(() => {
+      committedRuns.current = wantedRuns;
+    }, [wantedRuns]);
     const onRunMeasured = useCallback(
       (measuredKey: string, runText: string, advances: number[]) => {
+        const activeRuns = committedRuns.current;
+        if (!activeRuns.has(runText)) {
+          return;
+        }
         setMetrics((current) => {
           if (current.key !== measuredKey || current.runs.has(runText)) {
             return current;
@@ -515,7 +532,7 @@ export const SlotText: ForwardRefExoticComponent<
           const next = new Map(current.runs);
           if (next.size >= MAX_CACHED_RUNS) {
             for (const previous of next.keys()) {
-              if (!wantedRuns.has(previous)) {
+              if (!activeRuns.has(previous)) {
                 next.delete(previous);
                 break;
               }
@@ -525,13 +542,41 @@ export const SlotText: ForwardRefExoticComponent<
           return { key: measuredKey, runs: next, sizes: current.sizes };
         });
       },
-      [wantedRuns]
+      []
     );
     const runsReady = neededRunTexts.every((value) => runs.has(value));
 
     const measured =
       runsReady && involvedChars.every((char) => sizes.has(char));
     const rolling = !transition.settled && measured;
+
+    const { holdingSource, showSlots, visibleRun, visiblePadding } =
+      useMemo(() => {
+        // While a new run is being measured, keep the previously painted
+        // slots. Plain text would remount the outgoing cells.
+        const hold =
+          restLayout === "slots" &&
+          !(transition.settled || rolling) &&
+          fromRun !== undefined &&
+          fromChars.every((char) => char === "" || sizes.has(char));
+        return {
+          holdingSource: hold,
+          showSlots: rolling || (restLayout === "slots" && (measured || hold)),
+          visiblePadding: hold ? padFrom : padTo,
+          visibleRun: hold ? fromRun : toRun,
+        };
+      }, [
+        fromChars,
+        fromRun,
+        measured,
+        padFrom,
+        padTo,
+        restLayout,
+        rolling,
+        sizes,
+        toRun,
+        transition.settled,
+      ]);
 
     let glyphHeight = 0;
     for (const char of involvedChars) {
@@ -566,6 +611,14 @@ export const SlotText: ForwardRefExoticComponent<
             Math.max(fromWidth, toWidth) - narrowest
           );
         }
+      } else if (showSlots && visibleRun) {
+        // A kerned advance may be narrower than the resting ink as well.
+        widthDeficit = restingDeficit(
+          sizes,
+          holdingSource ? fromChars : toChars,
+          visibleRun,
+          visiblePadding
+        );
       }
       return Math.ceil(
         tiltReach + glyphHeight * INK_BLEED_RATIO + widthDeficit / 2
@@ -580,6 +633,12 @@ export const SlotText: ForwardRefExoticComponent<
       rolling,
       sizes,
       toRun,
+      showSlots,
+      visiblePadding,
+      visibleRun,
+      holdingSource,
+      fromChars,
+      toChars,
     ]);
 
     const animations = useMemo<(GlyphAnimation | null)[]>(() => {
@@ -686,46 +745,28 @@ export const SlotText: ForwardRefExoticComponent<
     const rowStyle = useMemo(
       () => [
         styles.row,
-        // The row clips too, so a cell's outward relief would be shaved off at
-        // the row's own edge — visible as a cropped first and last letter.
-        // Padding widens the row's clip box by the same amount the cells pull
-        // outward, and the negative margin cancels it for outer layout.
-        overhang > 0
-          ? { marginHorizontal: -overhang, paddingHorizontal: overhang }
-          : null,
         textDirection === "auto" ? null : { direction: textDirection },
         style,
       ],
-      [overhang, style, textDirection]
+      [style, textDirection]
     );
-
-    const { holdingSource, showSlots, visibleRun, visiblePadding } =
-      useMemo(() => {
-        // While a new run is being measured, keep the previously painted
-        // slots. Plain text would remount the outgoing cells.
-        const hold =
-          restLayout === "slots" &&
-          !(transition.settled || rolling) &&
-          fromRun !== undefined &&
-          fromChars.every((char) => char === "" || sizes.has(char));
-        return {
-          holdingSource: hold,
-          showSlots: rolling || (restLayout === "slots" && (measured || hold)),
-          visiblePadding: hold ? padFrom : padTo,
-          visibleRun: hold ? fromRun : toRun,
-        };
-      }, [
-        fromChars,
-        fromRun,
-        measured,
-        padFrom,
-        padTo,
-        restLayout,
-        rolling,
-        sizes,
-        toRun,
-        transition.settled,
-      ]);
+    // Margin and padding on the public wrapper belong to the caller. Keep
+    // equal, opposite relief on a separate mask so they always cancel.
+    const maskStyle = useMemo<StyleProp<ViewStyle>>(() => {
+      const outer = StyleSheet.flatten(style);
+      return [
+        styles.row,
+        styles.mask,
+        {
+          alignItems: outer?.alignItems ?? "center",
+          columnGap: outer?.columnGap ?? outer?.gap,
+          flexDirection: outer?.flexDirection ?? "row",
+          justifyContent: outer?.justifyContent,
+          marginHorizontal: -overhang,
+          paddingHorizontal: overhang,
+        },
+      ];
+    }, [overhang, style]);
 
     return (
       <View
@@ -755,34 +796,51 @@ export const SlotText: ForwardRefExoticComponent<
             text={runText}
           />
         ))}
-        {showSlots ? (
-          entries.map((entry, index) => {
-            const animation = rolling ? animations[index] : null;
-            const key = `slot-${index - visiblePadding}`;
+        <View style={maskStyle}>
+          {showSlots ? (
+            entries.map((entry, index) => {
+              const animation = rolling ? animations[index] : null;
+              const key = `slot-${index - visiblePadding}`;
 
-            if (!animation) {
-              const char = holdingSource ? entry.fromChar : entry.toChar;
-              return char === "" ? null : (
-                <StaticSlot
-                  char={char}
-                  faceStyle={staticFaceStyle}
-                  height={glyphHeight}
-                  key={key}
-                  overhang={overhang}
-                  width={visibleRun?.[index - visiblePadding] ?? 0}
-                />
-              );
-            }
+              if (!animation) {
+                const char = holdingSource ? entry.fromChar : entry.toChar;
+                return char === "" ? null : (
+                  <StaticSlot
+                    char={char}
+                    faceStyle={staticFaceStyle}
+                    height={glyphHeight}
+                    key={key}
+                    overhang={overhang}
+                    width={visibleRun?.[index - visiblePadding] ?? 0}
+                  />
+                );
+              }
 
-            if (!entry.animates) {
-              // An unchanged glyph can acquire different kerning when a
-              // neighbour changes. Only its box moves; never roll the face.
+              if (!entry.animates) {
+                // An unchanged glyph can acquire different kerning when a
+                // neighbour changes. Only its box moves; never roll the face.
+                return (
+                  <HeldSlot
+                    animation={animation}
+                    clock={clock}
+                    epoch={epoch}
+                    faceStyle={staticFaceStyle}
+                    height={glyphHeight}
+                    key={key}
+                    overhang={overhang}
+                    toChar={entry.toChar}
+                    transitionKey={transition.key}
+                  />
+                );
+              }
               return (
-                <HeldSlot
+                <RollingSlot
                   animation={animation}
                   clock={clock}
+                  easing={easingFn}
                   epoch={epoch}
-                  faceStyle={staticFaceStyle}
+                  faceStyle={faceStyle}
+                  fromChar={entry.fromChar}
                   height={glyphHeight}
                   key={key}
                   overhang={overhang}
@@ -790,28 +848,13 @@ export const SlotText: ForwardRefExoticComponent<
                   transitionKey={transition.key}
                 />
               );
-            }
-            return (
-              <RollingSlot
-                animation={animation}
-                clock={clock}
-                easing={easingFn}
-                epoch={epoch}
-                faceStyle={faceStyle}
-                fromChar={entry.fromChar}
-                height={glyphHeight}
-                key={key}
-                overhang={overhang}
-                toChar={entry.toChar}
-                transitionKey={transition.key}
-              />
-            );
-          })
-        ) : (
-          <Text numberOfLines={1} style={staticFaceStyle}>
-            {transition.settled ? settledText : fromText}
-          </Text>
-        )}
+            })
+          ) : (
+            <Text numberOfLines={1} style={staticFaceStyle}>
+              {transition.settled ? settledText : fromText}
+            </Text>
+          )}
+        </View>
       </View>
     );
   }
@@ -1175,6 +1218,7 @@ const styles = StyleSheet.create({
     top: 0,
   },
   heldFace: { textAlign: "center" },
+  mask: { flexGrow: 1, overflow: "hidden" },
   measurePass: {
     flexDirection: "row",
     left: 0,
@@ -1187,7 +1231,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexShrink: 1,
     minWidth: 0,
-    overflow: "hidden",
   },
   sizer: {
     includeFontPadding: false,

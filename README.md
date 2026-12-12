@@ -291,8 +291,9 @@ Cell widths come from measuring every prefix of the string in one hidden pass:
 adjacent-prefix differences give each glyph's advance *inside the string*,
 kerning included, so the summed cells reproduce the kerned width exactly and a
 roll starts and ends at the measured widths. Replacement cells resize together.
-Inserted and removed cells resize on their own slide windows, so when a roll
-mixes these changes the row can temporarily be wider or narrower than either
+Inserted and removed cells resize on their own staggered timelines. An inserted
+cell starts opening before its face enters by `exitOffset`. During a mixed roll
+the row can temporarily be wider or narrower than either
 endpoint. Text is segmented with
 `Intl.Segmenter`, so ZWJ emoji (👨‍👩‍👧) and combining marks stay in one cell.
 
@@ -341,9 +342,8 @@ Same options and defaults, with these deliberate divergences:
 7. **Cell widths ride the glyph wave.** Upstream opens a growing cell on a
    fixed early timer and holds a shrinking cell wide until 55% before closing
    late, so on a length change the row's total width overshoots, hangs, then
-   snaps into place — visible layout shift on counters. Here an inserted or
-   removed cell animates its width over exactly its glyph's slide window, so
-   the row glides from the old width to the new one.
+   snaps into place — visible layout shift on counters. Here a removed cell narrows during its exit, while
+   an inserted cell opens one `exitOffset` ahead of the incoming face.
 
 ## Credits
 

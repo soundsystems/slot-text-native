@@ -625,8 +625,8 @@ it("leaves room for a wide face until its staggered exit actually starts", () =>
   act(() =>
     label.update(<SlotText options={options} text="Wi" warmupTexts={["Wi"]} />)
   );
-  const [row] = label.root.findAll((n) => hostType(n) === "View");
-  const relief = row.props.style[1].paddingHorizontal;
+  const [, mask] = label.root.findAll((n) => hostType(n) === "View");
+  const relief = mask.props.style.at(-1).paddingHorizontal;
   // Re-evaluate the real slot worklet at the boundary of the second exit.
   // At that moment W is still on the baseline, but the advance is shrinking.
   const slot = label.root
@@ -823,10 +823,101 @@ it("keeps the full outgoing mask as a wide trailing glyph slowly exits", () => {
   const box = Object.assign({}, ...cell.props.style);
   expect(box.width + 2 * box.marginHorizontal).toBeLessThan(20);
   expect(box.width).toBeGreaterThanOrEqual(20);
-  const [row] = renderer.root.findAll((n) => hostType(n) === "View");
-  expect(row.props.style[1].paddingHorizontal).toBe(-box.marginHorizontal);
+  const [, mask] = renderer.root.findAll((n) => hostType(n) === "View");
+  expect(mask.props.style.at(-1).paddingHorizontal).toBe(-box.marginHorizontal);
   act(() => {
     frame.unmount();
     renderer.unmount();
   });
+});
+
+it("keeps the caller margin independent of a growing clip during removal", () => {
+  jest.useFakeTimers();
+  const ref = createRef<SlotTextController>();
+  const renderer = render(
+    <SlotText
+      controllerRef={ref}
+      options={{ bounce: 0 }}
+      style={{ columnGap: 3, marginHorizontal: 8 }}
+      text="AW"
+      warmupTexts={["A"]}
+    />
+  );
+  measure(renderer, { height: 24, width: 20 });
+  const extent = () => {
+    const [outer, mask] = renderer.root.findAll((n) => hostType(n) === "View");
+    const inner = Object.assign({}, ...mask.props.style);
+    expect(inner.columnGap).toBe(3);
+    expect(inner.marginHorizontal + inner.paddingHorizontal).toBe(0);
+    const style = Object.assign({}, ...outer.props.style);
+    return style.marginHorizontal + (style.paddingHorizontal ?? 0);
+  };
+  const before = extent();
+  act(() => ref.current?.set("A"));
+  expect(extent()).toBe(before);
+  expect(extent()).toBe(8);
+  act(() => renderer.unmount());
+});
+
+it("keeps enough relief for a tightly kerned slot at rest and while waiting", () => {
+  jest.useFakeTimers();
+  const ref = createRef<SlotTextController>();
+  const renderer = render(
+    <SlotText
+      controllerRef={ref}
+      options={{ bounce: 0 }}
+      restLayout="slots"
+      text="AV"
+    />
+  );
+  act(() => {
+    for (const n of renderer.root.findAll((node) => !!node.props.onLayout)) {
+      n.props.onLayout({
+        nativeEvent: {
+          layout: { height: 20, width: n.props.children === "AV" ? 15 : 10 },
+        },
+      });
+    }
+    jest.advanceTimersByTime(1);
+  });
+  const box = () => {
+    const v = renderer.root.find(
+      (n) =>
+        hostType(n) === "Text" && n.props.children === "V" && !n.props.onLayout
+    );
+    return Object.assign({}, ...(v.parent?.props.style ?? []));
+  };
+  expect(box().width).toBeGreaterThanOrEqual(10);
+  expect(box().width + 2 * box().marginHorizontal).toBe(5);
+  act(() => ref.current?.set("X"));
+  expect(box().width).toBeGreaterThanOrEqual(10);
+  act(() => renderer.unmount());
+});
+
+it("ignores a retired prefix callback when the new endpoints fill the cache", () => {
+  jest.useFakeTimers();
+  const ref = createRef<SlotTextController>();
+  const labels = Array.from({ length: 22 }, (_, i) => `warm${i}`);
+  const renderer = render(
+    <SlotText
+      controllerRef={ref}
+      text="A"
+      warmupChars="BC"
+      warmupTexts={labels}
+    />
+  );
+  measure(renderer);
+  act(() => ref.current?.set("B"));
+  const saved = renderer.root.find(
+    (n) => n.props.testID === "slot-run-sizer" && n.props.children === "B"
+  ).props.onLayout;
+  act(() => ref.current?.set("C", { interrupt: true }));
+  measure(renderer);
+  expect(slotsOf(renderer).length).toBeGreaterThan(0);
+  act(() => saved({ nativeEvent: { layout: GLYPH } }));
+  expect(
+    renderer.root.findAll((n) => n.props.testID === "slot-run-sizer")
+  ).toHaveLength(0);
+  expect(slotsOf(renderer).length).toBeGreaterThan(0);
+  act(() => renderer.unmount());
 });
