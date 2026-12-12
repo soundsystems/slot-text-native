@@ -35,7 +35,7 @@ export interface SlotOptions {
    * the UI thread, so a plain function must be a worklet.
    */
   easing?: EasingFunction | EasingFunctionFactory;
-  /** How long the incoming glyph trails the outgoing one, in ms. */
+  /** Incoming glyph delay in ms. Negative values make it lead the exit. */
   exitOffset?: number;
   /** Interrupt a running roll, or queue the latest call until it finishes. */
   interrupt?: boolean;
@@ -185,6 +185,7 @@ export interface SlotTextProps {
    * the web library's revision contract. Text changes always roll regardless.
    */
   revision?: number | string;
+  /** Wrapper layout. For glyph spacing use textStyle.letterSpacing, not gap. */
   style?: StyleProp<ViewStyle>;
   testID?: string;
   text: string;

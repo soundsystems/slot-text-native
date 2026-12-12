@@ -831,33 +831,67 @@ it("keeps the full outgoing mask as a wide trailing glyph slowly exits", () => {
   });
 });
 
-it("keeps the caller margin independent of a growing clip during removal", () => {
-  jest.useFakeTimers();
-  const ref = createRef<SlotTextController>();
-  const renderer = render(
-    <SlotText
-      controllerRef={ref}
-      options={{ bounce: 0 }}
-      style={{ columnGap: 3, marginHorizontal: 8 }}
-      text="AW"
-      warmupTexts={["A"]}
-    />
-  );
-  measure(renderer, { height: 24, width: 20 });
-  const extent = () => {
-    const [outer, mask] = renderer.root.findAll((n) => hostType(n) === "View");
-    const inner = Object.assign({}, ...mask.props.style);
-    expect(inner.columnGap).toBe(3);
-    expect(inner.marginHorizontal + inner.paddingHorizontal).toBe(0);
-    const style = Object.assign({}, ...outer.props.style);
-    return style.marginHorizontal + (style.paddingHorizontal ?? 0);
-  };
-  const before = extent();
-  act(() => ref.current?.set("A"));
-  expect(extent()).toBe(before);
-  expect(extent()).toBe(8);
-  act(() => renderer.unmount());
-});
+for (const spacing of [{ columnGap: 3 }, { gap: 4 }] as const) {
+  it(`keeps caller margins but no glyph gap through removal (${Object.keys(spacing)[0]})`, () => {
+    jest.useFakeTimers();
+    const ref = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText
+        controllerRef={ref}
+        options={{ bounce: 0, skipUnchanged: false }}
+        style={{ ...spacing, marginHorizontal: 8 }}
+        text="AW"
+        warmupTexts={["A"]}
+      />
+    );
+    measure(renderer, { height: 24, width: 20 });
+    const maskGap = () => {
+      const [outer, mask] = renderer.root.findAll(
+        (n) => hostType(n) === "View"
+      );
+      const inner = Object.assign({}, ...mask.props.style);
+      expect(inner.marginHorizontal + inner.paddingHorizontal).toBe(0);
+      const style = Object.assign({}, ...outer.props.style);
+      expect(style).toMatchObject({ ...spacing, marginHorizontal: 8 });
+      return inner.columnGap ?? inner.gap ?? 0;
+    };
+    expect(plainTextOf(renderer)).toBe("AW");
+    act(() => ref.current?.set("A"));
+    const gap = maskGap();
+    const cells = renderer.root.findAll(
+      (n) => !!n.props.animation && typeof n.type !== "string"
+    );
+    expect(cells).toHaveLength(2);
+    // The zero-width departing slot is still a flex child on the last frame.
+    const rowWidth = (elapsed: number) =>
+      cells.reduce(
+        (sum, cell) => {
+          if (typeof cell.type === "string") {
+            throw new Error("Expected a slot");
+          }
+          const frame = render(
+            createElement(cell.type, {
+              ...cell.props,
+              clock: { value: elapsed },
+              epoch: { value: cell.props.transitionKey },
+            })
+          );
+          const [box] = slotsOf(frame);
+          const style = Object.assign({}, ...box.props.style);
+          act(() => frame.unmount());
+          return sum + style.width + 2 * style.marginHorizontal;
+        },
+        (cells.length - 1) * gap
+      );
+    expect([rowWidth(0), rowWidth(1000)]).toEqual([40, 20]);
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(plainTextOf(renderer)).toBe("A");
+    expect(maskGap()).toBe(0);
+    act(() => renderer.unmount());
+  });
+}
 
 it("keeps enough relief for a tightly kerned slot at rest and while waiting", () => {
   jest.useFakeTimers();

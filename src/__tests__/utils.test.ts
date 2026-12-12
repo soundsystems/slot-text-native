@@ -230,6 +230,29 @@ describe("buildTransitionPlan", () => {
     expect(plan.total).toBe(710);
   });
 
+  it("finishes outgoing faces and widths even when incoming faces lead", () => {
+    for (const [from, to] of [
+      ["AW", "A"],
+      ["A", "AW"],
+      ["AW", "AV"],
+    ] as const) {
+      const plan = buildTransitionPlan(from, to, {
+        bounce: 0,
+        duration: 200,
+        exitOffset: -150,
+        stagger: 0,
+      });
+      const [, cell] = plan.entries;
+      expect(cell.exitDelay).toBe(-150);
+      expect(plan.total).toBeGreaterThan(
+        cell.timing.base + cell.timing.duration
+      );
+      expect(plan.total).toBeGreaterThan(
+        cell.width.delay + cell.width.duration
+      );
+    }
+  });
+
   it("splits graphemes once and hands the arrays to the renderer", () => {
     const plan = buildTransitionPlan("añ", "año");
     expect(plan.fromChars).toEqual(["a", "ñ"]);

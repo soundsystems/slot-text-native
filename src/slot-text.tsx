@@ -759,7 +759,8 @@ export const SlotText: ForwardRefExoticComponent<
         styles.mask,
         {
           alignItems: outer?.alignItems ?? "center",
-          columnGap: outer?.columnGap ?? outer?.gap,
+          // Gaps belong to the wrapper, not to the changing number of
+          // cells. Glyph spacing is measured via textStyle.letterSpacing.
           flexDirection: outer?.flexDirection ?? "row",
           justifyContent: outer?.justifyContent,
           marginHorizontal: -overhang,

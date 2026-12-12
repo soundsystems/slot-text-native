@@ -216,7 +216,7 @@ No preset at all gives the library default: a springy 300 ms roll.
 | `text` | — | The label. A change rolls to it. |
 | `options` | | Roll options. Safe to pass inline — a new object identity never re-fires a roll. |
 | `textStyle` | | Font styling. Cells are measured with it. |
-| `style` | | Style for the row container. |
+| `style` | | Wrapper layout. For glyph spacing use `textStyle.letterSpacing`, not `gap` or `columnGap`. |
 | `controllerRef` | | Ref receiving the imperative controller. |
 | `revision` | | Change it to re-roll the *same* text. Pair with `skipUnchanged: false` for a full spin. |
 | `restLayout` | `"text"` | `"text"` is cheapest at rest; `"slots"` keeps cells mounted. See below. |
@@ -229,13 +229,13 @@ No preset at all gives the library default: a springy 300 ms roll.
 
 ### `restLayout`
 
-Cell advances are kerning-true — each cell is exactly as wide as its glyph is
-inside the whole string — so the row's total width never changes when a roll
-starts or settles, in either mode.
+Cell advances use the font’s spacing for the whole string. Both modes use
+the same measured widths at the start and end of a roll. Layout styles
+such as `gap` apply only to the wrapper, not between individual cells.
 
 - **`"text"`** — one plain `<Text>` at rest. Cheapest, and native pair spacing
   is pixel-perfect while the label sits still; during a roll each glyph is
-  centred in its own cell, a sub-pixel nudge per letter.
+  centred in its own cell, so individual letters can shift slightly.
 - **`"slots"`** keeps per-glyph cells at rest and while the next label is
   measured, at the cost of one view per character at rest.
 
@@ -292,7 +292,8 @@ adjacent-prefix differences give each glyph's advance *inside the string*,
 kerning included, so the summed cells reproduce the kerned width exactly and a
 roll starts and ends at the measured widths. Replacement cells resize together.
 Inserted and removed cells resize on their own staggered timelines. An inserted
-cell starts opening before its face enters by `exitOffset`. During a mixed roll
+cell starts opening at its scheduled time. Its face enters `exitOffset` ms
+later (earlier for a negative offset). During a mixed roll
 the row can temporarily be wider or narrower than either
 endpoint. Text is segmented with
 `Intl.Segmenter`, so ZWJ emoji (👨‍👩‍👧) and combining marks stay in one cell.
@@ -309,9 +310,10 @@ Latin/Cyrillic/Greek fonts including italics and glyphs with overhang.
 
 Known tradeoffs, inherent to any per-character slot animation:
 
-- **Pair spacing relaxes while rolling.** Cell widths are kerning-true, so the
-  row never shifts — but each glyph centres in its own cell, so tight pairs
-  like `AV` sit a sub-pixel looser mid-roll. Invisible at UI label sizes.
+- **Pair spacing can change while rolling.** Each glyph centres in its own
+  cell, so how much a tight pair like `AV` shifts depends on the font and size.
+  Measuring the advances preserves the pair’s overall width, not the exact
+  position of each letter.
 - **Ligatures won't form** — `fi`, `fl` and coding ligatures stay separate.
 - **Joined scripts are unsupported.** Arabic, Devanagari and other shaping
   scripts need contextual letterforms across the whole string.
@@ -342,8 +344,9 @@ Same options and defaults, with these deliberate divergences:
 7. **Cell widths ride the glyph wave.** Upstream opens a growing cell on a
    fixed early timer and holds a shrinking cell wide until 55% before closing
    late, so on a length change the row's total width overshoots, hangs, then
-   snaps into place — visible layout shift on counters. Here a removed cell narrows during its exit, while
-   an inserted cell opens one `exitOffset` ahead of the incoming face.
+   snaps into place — visible layout shift on counters. Here a removed cell
+   narrows during its exit, and an inserted cell opens on its glyph’s schedule
+   independently of the incoming face’s `exitOffset`.
 
 ## Credits
 

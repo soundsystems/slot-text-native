@@ -283,13 +283,14 @@ export function buildTransitionPlan(
       timing,
       tint: resolveSlotColor(options.color, index, glyphTotal),
       toChar,
-      // Width tracks the glyph's own slide window, so it always finishes
-      // inside exitDelay + duration and never extends the total.
       width,
     });
 
+    // When the incoming face leads (negative exitOffset), its end can
+    // precede the outgoing face and the cell's own width transition.
     maxEnd = Math.max(
       maxEnd,
+      width.delay + width.duration,
       exitDelay + timing.duration + (options.color ? options.colorFade : 0)
     );
 
