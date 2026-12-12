@@ -203,10 +203,9 @@ export interface SlotTextProps {
    */
   warmupChars?: string;
   /**
-   * Whole strings whose kerned advances are measured at mount. A string's
-   * first roll otherwise waits one layout pass for its advances (they are
-   * cached after that); pass the exact labels a control cycles through and
-   * every roll starts on the same frame.
+   * Pre-measure both glyphs and kerned advances for the first 22 distinct
+   * nonempty labels. Extra labels are measured on demand. No need to repeat
+   * these characters in warmupChars.
    */
   warmupTexts?: readonly string[];
 }

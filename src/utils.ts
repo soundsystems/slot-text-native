@@ -184,20 +184,25 @@ export function getWidthTiming(timing: SlotTiming): WidthTiming {
 function syncSwapWidths(
   entries: TransitionPlan["entries"],
   swapStart: number,
-  swapEnd: number
+  swapEnd: number,
+  maxEnd: number
 ) {
   // Stagger only the vertical roll of replacements. A growing cell and
   // a shrinking neighbour must share width progress or the row pulses
   // even between two words of identical width. Inserted and removed
   // cells keep their own glyph-window timing.
-  if (swapEnd > 0) {
+  // A held neighbour may change its kerned advance even when the
+  // transition only inserts or removes cells (no replacements).
+  if (swapEnd === 0) {
+    for (const entry of entries) {
+      if (!entry.animates) {
+        entry.width = { delay: 0, duration: Math.max(1, maxEnd) };
+      }
+    }
+  } else {
     const swapWidth = { delay: swapStart, duration: swapEnd - swapStart };
     for (const entry of entries) {
-      if (
-        entry.animates &&
-        entry.fromChar !== EMPTY &&
-        entry.toChar !== EMPTY
-      ) {
+      if (entry.fromChar !== EMPTY && entry.toChar !== EMPTY) {
         entry.width = swapWidth;
       }
     }
@@ -296,7 +301,7 @@ export function buildTransitionPlan(
     }
   }
 
-  syncSwapWidths(entries, swapStart, swapEnd);
+  syncSwapWidths(entries, swapStart, swapEnd, maxEnd);
 
   return {
     changed,

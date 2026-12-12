@@ -108,8 +108,7 @@ interface GlyphMetrics {
 }
 
 // Strings whose advances stay cached per text style. Counters mint a new
-// string every tick, so the run cache is bounded LRU-style; the handful of
-// strings a label cycles through always stay warm.
+// string every tick. Reserve both endpoints, then cache recent extras.
 const MAX_CACHED_RUNS = 24;
 
 interface TransitionState {
@@ -409,65 +408,6 @@ export const SlotText: ForwardRefExoticComponent<
       []
     );
 
-    // Prefix widths arrive one per sizer; a run commits only once every
-    // prefix of its string has landed, so advances are always a complete,
-    // internally consistent set.
-    const pendingRunsRef = useRef<
-      Map<string, { cums: (number | undefined)[]; remaining: number }>
-    >(new Map());
-    const onPrefixMeasured = useCallback(
-      (
-        measuredKey: string,
-        runText: string,
-        index: number,
-        count: number,
-        width: number
-      ) => {
-        const pending = pendingRunsRef.current;
-        // Keyed by style too, so a font change mid-measure never mixes
-        // prefix widths from two different styles into one run.
-        const pendingKey = `${measuredKey}\u0000${runText}`;
-        let entry = pending.get(pendingKey);
-        if (!entry || entry.cums.length !== count) {
-          entry = {
-            cums: new Array<number | undefined>(count),
-            remaining: count,
-          };
-          pending.set(pendingKey, entry);
-        }
-        if (entry.cums[index] !== undefined) {
-          return;
-        }
-        entry.cums[index] = width;
-        entry.remaining -= 1;
-        if (entry.remaining > 0) {
-          return;
-        }
-
-        pending.delete(pendingKey);
-        const cums = entry.cums as number[];
-        const advances = cums.map((cum, i) => cum - (cums[i - 1] ?? 0));
-        setMetrics((current) => {
-          if (current.key !== measuredKey || current.runs.has(runText)) {
-            return current;
-          }
-
-          const next = new Map(current.runs);
-          while (next.size >= MAX_CACHED_RUNS) {
-            const oldest = next.keys().next().value;
-            if (oldest === undefined) {
-              break;
-            }
-            next.delete(oldest);
-          }
-          next.set(runText, advances);
-
-          return { key: measuredKey, runs: next, sizes: current.sizes };
-        });
-      },
-      []
-    );
-
     const {
       entries,
       fromChars,
@@ -478,9 +418,26 @@ export const SlotText: ForwardRefExoticComponent<
     // Warm-up glyphs are measured at mount alongside the initial text, so the
     // first roll starts on the same frame as every later one instead of
     // stalling a layout pass behind the measure pass.
+    const warmRunTexts = useMemo(() => {
+      // Never request more runs than can stay resident: otherwise each
+      // completed measure pass evicts a label that needs measuring again.
+      const labels = new Set<string>();
+      for (const label of warmupTexts ?? []) {
+        if (label !== "") {
+          labels.add(label);
+        }
+        if (labels.size === MAX_CACHED_RUNS - 2) {
+          break;
+        }
+      }
+      return [...labels];
+    }, [warmupTexts]);
     const warmupList = useMemo(
-      () => (warmupChars ? splitGraphemes(warmupChars) : []),
-      [warmupChars]
+      () => [
+        ...(warmupChars ? splitGraphemes(warmupChars) : []),
+        ...warmRunTexts.flatMap((label) => splitGraphemes(label)),
+      ],
+      [warmupChars, warmRunTexts]
     );
     const involvedChars = useMemo(() => {
       const set = new Set<string>();
@@ -520,15 +477,35 @@ export const SlotText: ForwardRefExoticComponent<
         ),
       [fromText, toText, transition.settled]
     );
-    const missingRunTexts = useMemo(() => {
-      const wanted = new Set(neededRunTexts);
-      for (const value of warmupTexts ?? []) {
-        if (value !== "") {
-          wanted.add(value);
-        }
-      }
-      return [...wanted].filter((value) => !runs.has(value));
-    }, [neededRunTexts, runs, warmupTexts]);
+    const wantedRuns = useMemo(
+      () => new Set([...neededRunTexts, ...warmRunTexts]),
+      [neededRunTexts, warmRunTexts]
+    );
+    const missingRunTexts = useMemo(
+      () => [...wantedRuns].filter((value) => !runs.has(value)),
+      [runs, wantedRuns]
+    );
+    const onRunMeasured = useCallback(
+      (measuredKey: string, runText: string, advances: number[]) => {
+        setMetrics((current) => {
+          if (current.key !== measuredKey || current.runs.has(runText)) {
+            return current;
+          }
+          const next = new Map(current.runs);
+          if (next.size >= MAX_CACHED_RUNS) {
+            for (const previous of next.keys()) {
+              if (!wantedRuns.has(previous)) {
+                next.delete(previous);
+                break;
+              }
+            }
+          }
+          next.set(runText, advances);
+          return { key: measuredKey, runs: next, sizes: current.sizes };
+        });
+      },
+      [wantedRuns]
+    );
     const runsReady = neededRunTexts.every((value) => runs.has(value));
 
     const measured =
@@ -583,17 +560,16 @@ export const SlotText: ForwardRefExoticComponent<
       const inY = planOptions.direction === "down" ? -travel : travel;
 
       return entries.map((entry, index) => {
-        if (!entry.animates) {
-          return null;
-        }
-
         // Kerning-true advances: each cell is as wide as its glyph is inside
         // the whole string, so the summed row matches the kerned text exactly
         // at both ends of the roll.
-        const fromWidth =
-          entry.fromChar === "" ? 0 : (fromRun?.[index - padFrom] ?? 0);
-        const toWidth = entry.toChar === "" ? 0 : (toRun?.[index - padTo] ?? 0);
+        // Empty padding lies outside the run at either end.
+        const fromWidth = fromRun?.[index - padFrom] ?? 0;
+        const toWidth = toRun?.[index - padTo] ?? 0;
         const widthChanges = fromWidth !== toWidth;
+        if (!(entry.animates || widthChanges)) {
+          return null;
+        }
 
         return {
           colorDelay: entry.colorDelay,
@@ -712,9 +688,9 @@ export const SlotText: ForwardRefExoticComponent<
         ) : null}
         {missingRunTexts.map((runText) => (
           <RunMeasurePass
-            key={runText}
+            key={JSON.stringify([styleKey, runText])}
             metricsKey={styleKey}
-            onPrefixMeasured={onPrefixMeasured}
+            onRunMeasured={onRunMeasured}
             sizerStyle={sizerStyle}
             text={runText}
           />
@@ -738,6 +714,23 @@ export const SlotText: ForwardRefExoticComponent<
               );
             }
 
+            if (!entry.animates) {
+              // An unchanged glyph can acquire different kerning when a
+              // neighbour changes. Only its box moves; never roll the face.
+              return (
+                <HeldSlot
+                  animation={animation}
+                  clock={clock}
+                  epoch={epoch}
+                  faceStyle={staticFaceStyle}
+                  height={glyphHeight}
+                  key={key}
+                  overhang={overhang}
+                  toChar={entry.toChar}
+                  transitionKey={transition.key}
+                />
+              );
+            }
             return (
               <RollingSlot
                 animation={animation}
@@ -828,13 +821,7 @@ const Sizer = memo(function SizerImpl({
 
 interface RunMeasurePassProps {
   metricsKey: string;
-  onPrefixMeasured: (
-    key: string,
-    text: string,
-    index: number,
-    count: number,
-    width: number
-  ) => void;
+  onRunMeasured: (key: string, text: string, advances: number[]) => void;
   sizerStyle: StyleProp<TextStyle>;
   text: string;
 }
@@ -846,7 +833,7 @@ interface RunMeasurePassProps {
  */
 const RunMeasurePass = memo(function RunMeasurePassImpl({
   metricsKey,
-  onPrefixMeasured,
+  onRunMeasured,
   sizerStyle,
   text,
 }: RunMeasurePassProps) {
@@ -860,6 +847,29 @@ const RunMeasurePass = memo(function RunMeasurePassImpl({
     );
   }, [text]);
 
+  // This component is keyed by style and string. Interrupted passes
+  // release partial widths on unmount instead of accumulating in a map.
+  const pending = useRef(new Map<number, number>());
+  const onPrefixMeasured = useCallback(
+    (index: number, width: number) => {
+      const widths = pending.current;
+      if (widths.has(index)) {
+        return;
+      }
+      widths.set(index, width);
+      if (widths.size === prefixes.length) {
+        onRunMeasured(
+          metricsKey,
+          text,
+          prefixes.map(
+            (_, i) => (widths.get(i) ?? 0) - (widths.get(i - 1) ?? 0)
+          )
+        );
+      }
+    },
+    [metricsKey, onRunMeasured, prefixes, text]
+  );
+
   return (
     <View
       accessibilityElementsHidden
@@ -869,47 +879,35 @@ const RunMeasurePass = memo(function RunMeasurePassImpl({
     >
       {prefixes.map((prefix, index) => (
         <PrefixSizer
-          count={prefixes.length}
           index={index}
           key={index}
-          metricsKey={metricsKey}
           onPrefixMeasured={onPrefixMeasured}
           prefix={prefix}
           sizerStyle={sizerStyle}
-          text={text}
         />
       ))}
     </View>
   );
 });
 
-interface PrefixSizerProps extends Omit<RunMeasurePassProps, "text"> {
-  count: number;
+interface PrefixSizerProps {
   index: number;
+  onPrefixMeasured: (index: number, width: number) => void;
   prefix: string;
-  text: string;
+  sizerStyle: StyleProp<TextStyle>;
 }
 
 const PrefixSizer = memo(function PrefixSizerImpl({
-  count,
   index,
-  metricsKey,
   onPrefixMeasured,
   prefix,
   sizerStyle,
-  text,
 }: PrefixSizerProps) {
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      onPrefixMeasured(
-        metricsKey,
-        text,
-        index,
-        count,
-        event.nativeEvent.layout.width
-      );
+      onPrefixMeasured(index, event.nativeEvent.layout.width);
     },
-    [count, index, metricsKey, onPrefixMeasured, text]
+    [index, onPrefixMeasured]
   );
 
   return (
@@ -976,25 +974,16 @@ interface RollingSlotProps {
   transitionKey: number;
 }
 
-/**
- * One cell mid-roll. Every value is derived from the shared clock inside a
- * worklet, so the whole staggered timeline is declared once instead of being
- * scheduled as six animations per glyph — and the cell survives across
- * transitions rather than remounting, because only its props change.
- */
-const RollingSlot = memo(function RollingSlotImpl({
+type HeldSlotProps = Omit<RollingSlotProps, "easing" | "fromChar">;
+
+function useCellWidth({
   animation,
   clock,
-  easing,
   epoch,
-  faceStyle,
-  fromChar,
-  height,
   overhang,
-  toChar,
   transitionKey,
-}: RollingSlotProps) {
-  const slotStyle = useAnimatedStyle(() => {
+}: HeldSlotProps) {
+  return useAnimatedStyle(() => {
     const elapsed = epoch.value === transitionKey ? clock.value : 0;
     const t = localProgress(
       elapsed,
@@ -1009,6 +998,44 @@ const RollingSlot = memo(function RollingSlotImpl({
 
     return { width: width + overhang * 2 };
   }, [animation, overhang, transitionKey]);
+}
+
+const HeldSlot = memo(function HeldSlotImpl(props: HeldSlotProps) {
+  const { faceStyle, height, overhang, toChar } = props;
+  const slotStyle = useCellWidth(props);
+  return (
+    <Animated.View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.slot, { height, marginHorizontal: -overhang }, slotStyle]}
+    >
+      <Text numberOfLines={1} style={[faceStyle, styles.heldFace]}>
+        {glyph(toChar)}
+      </Text>
+    </Animated.View>
+  );
+});
+
+/**
+ * One cell mid-roll. Every value is derived from the shared clock inside a
+ * worklet, so the whole staggered timeline is declared once instead of being
+ * scheduled as six animations per glyph — and the cell survives across
+ * transitions rather than remounting, because only its props change.
+ */
+const RollingSlot = memo(function RollingSlotImpl(props: RollingSlotProps) {
+  const {
+    animation,
+    clock,
+    easing,
+    epoch,
+    faceStyle,
+    fromChar,
+    height,
+    overhang,
+    toChar,
+    transitionKey,
+  } = props;
+  const slotStyle = useCellWidth(props);
 
   const oldFaceStyle = useAnimatedStyle(() => {
     const elapsed = epoch.value === transitionKey ? clock.value : 0;

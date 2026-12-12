@@ -651,3 +651,81 @@ it("leaves room for a wide face until its staggered exit actually starts", () =>
   expect(styles.at(-1).width).toBeGreaterThanOrEqual(20);
   expect(advance + 2 * relief).toBeGreaterThanOrEqual(20);
 });
+
+describe("pre-measurement under pressure", () => {
+  it("warms glyph boxes as well as advances with only warmupTexts", () => {
+    jest.useFakeTimers();
+    const controllerRef = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText controllerRef={controllerRef} text="ab" warmupTexts={["xy"]} />
+    );
+    measure(renderer);
+    act(() => controllerRef.current?.set("xy"));
+    expect(measuredChars(renderer)).toEqual([]);
+    expect(slotsOf(renderer)).toHaveLength(2);
+    act(() => renderer.unmount());
+  });
+
+  it("quiesces oversized warmups rather than repeatedly evicting and measuring active runs", () => {
+    jest.useFakeTimers();
+    const labels = Array.from({ length: 30 }, (_, i) => `cell${i}`);
+    const ref = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText controllerRef={ref} text="base" warmupTexts={labels} />
+    );
+    const pending = () =>
+      renderer.root
+        .findAll((n) => n.props.testID === "slot-run-sizer")
+        .map((n) => n.props.children as string);
+    expect(pending()).toContain("cell21");
+    expect(pending()).not.toContain("cell22");
+    measure(renderer);
+    expect(pending()).toEqual([]);
+    act(() => ref.current?.set("cell29"));
+    expect(pending()).toContain("cell29");
+    measure(renderer);
+    expect(slotsOf(renderer).length).toBeGreaterThan(0);
+    act(() => ref.current?.set("cell28"));
+    measure(renderer);
+    expect(
+      renderer.root.findAll((n) => n.props.testID === "slot-run-sizer").length
+    ).toBe(0);
+    act(() => renderer.unmount());
+  });
+});
+
+it("keeps held cells stationary while interpolating their changed kerning", () => {
+  jest.useFakeTimers();
+  const ref = createRef<SlotTextController>();
+  const renderer = render(
+    <SlotText
+      controllerRef={ref}
+      options={{ skipUnchanged: true }}
+      text="AV"
+      warmupChars="X"
+      warmupTexts={["XV"]}
+    />
+  );
+  act(() => {
+    for (const n of renderer.root.findAll(
+      (node) => typeof node.props?.onLayout === "function"
+    )) {
+      const label = String(n.props.children);
+      const width = label === "AV" ? 17 : 10 * label.length;
+      n.props.onLayout({ nativeEvent: { layout: { height: 20, width } } });
+    }
+    jest.advanceTimersByTime(1);
+  });
+  act(() => ref.current?.set("XV"));
+  const [held] = renderer.root.findAll(
+    (n) => hostType(n) === "Text" && n.props.children === "V"
+  );
+  const box = Object.assign({}, ...(held.parent?.props.style ?? []));
+  expect(box.width + box.marginHorizontal * 2).toBe(7);
+  expect(
+    slotsOf(renderer)
+      .flatMap((slot) => slot.findAll((n) => hostType(n) === "AnimatedText"))
+      .map((n) => n.props.children)
+  ).toEqual(["A", "X"]);
+  act(() => renderer.unmount());
+});

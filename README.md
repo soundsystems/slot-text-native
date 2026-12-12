@@ -220,8 +220,8 @@ No preset at all gives the library default: a springy 300 ms roll.
 | `controllerRef` | | Ref receiving the imperative controller. |
 | `revision` | | Change it to re-roll the *same* text. Pair with `skipUnchanged: false` for a full spin. |
 | `restLayout` | `"text"` | `"text"` is cheapest at rest; `"slots"` keeps cells mounted. See below. |
-| `warmupChars` | | Glyphs to measure at mount so the first roll starts instantly. |
-| `warmupTexts` | | Whole strings whose kerned advances are measured at mount. See `warmupChars`. |
+| `warmupChars` | | Pre-measure individual glyph boxes at mount. |
+| `warmupTexts` | | Pre-measure glyph boxes and kerned widths for up to 22 labels. |
 | `respectReducedMotion` | `true` | Collapse rolls to instant swaps when the OS asks. |
 | `textDirection` | `"ltr"` | Writing direction of the cell row. |
 | `liveRegion` | `false` | Announce settled text to screen readers. |
@@ -252,14 +252,15 @@ label will cycle through and every roll starts on the same frame:
 ```tsx
 <SlotText
   text={sortLabel}
-  warmupChars="Recently addedLowest priceTop rated"
   warmupTexts={["Recently added", "Lowest price", "Top rated"]}
 />
 ```
 
-Without `warmupTexts`, a string's first roll waits one layout pass (~a frame)
-for its advances and they are cached from then on. Counters skip this concern:
-every value is a new string, so `SlotCounter` simply pays the one frame.
+`warmupTexts` measures both glyph boxes and prefix widths for the first 22
+distinct nonempty labels. The bounded cache reserves space for the two ends
+of a roll. Longer lists still work: extra labels measure on demand, usually
+one layout pass. Use `warmupChars` to warm individual glyph boxes when the
+full strings aren't known in advance, as in `SlotCounter`.
 
 ## Example app
 
