@@ -233,9 +233,11 @@ Cell advances use the font’s spacing for the whole string. Both modes use
 the same measured widths at the start and end of a roll. Layout styles
 such as `gap` apply only to the wrapper, not between individual cells.
 In a wider box, `textStyle.textAlign` (`left`, `center` or `right`) places
-the label as a unit unless you explicitly align it with `style`. Use
-`textStyle` for glyph background and opacity, or `style` for a continuous
-background behind the whole label.
+the label as a unit unless you explicitly align it with `style`. With
+`textDirection="auto"`, physical left and right follow the native row's
+inherited direction after layout. A `textStyle.backgroundColor` paints
+one backing the width of the label, including any text corner radius.
+Use `style.backgroundColor` to fill the entire wrapper instead.
 
 - **`"text"`** — one plain `<Text>` at rest. Cheapest, and native pair spacing
   is pixel-perfect while the label sits still; during a roll each glyph is

@@ -1157,10 +1157,20 @@ for (const restLayout of ["text", "slots"] as const) {
           ["AnimatedText", "Text"].includes(hostType(n)) && !n.props.onLayout
       );
       for (const face of faces) {
-        expect(Object.assign({}, ...face.props.style.flat())).toMatchObject(
-          paint
-        );
+        const ink = Object.assign({}, ...face.props.style.flat());
+        expect(ink).toMatchObject({
+          opacity: paint.opacity,
+          textShadowColor: paint.textShadowColor,
+        });
+        expect(ink.backgroundColor).toBeUndefined();
       }
+      const fill = renderer.root.find(
+        (n) => n.props.testID === "slot-label-backing"
+      );
+      expect(Object.assign({}, ...fill.props.style)).toMatchObject({
+        backgroundColor: paint.backgroundColor,
+        opacity: paint.opacity,
+      });
       return faces.map((n) => n.props.children);
     };
     for (const n of renderer.root.findAll((node) => !!node.props.onLayout)) {
@@ -1170,6 +1180,121 @@ for (const restLayout of ["text", "slots"] as const) {
     expect(check().join("")).toBe("AV");
     act(() => ref.current?.set("AX"));
     expect(check().join("")).toBe("AVX");
+    act(() => renderer.unmount());
+  });
+}
+
+for (const restLayout of ["text", "slots"] as const) {
+  it(`follows native direction changes for inherited ${restLayout} alignment`, () => {
+    jest.useFakeTimers();
+    const label = (textAlign: "left" | "right", explicit = false) => (
+      <SlotText
+        restLayout={restLayout}
+        style={explicit ? { justifyContent: "center" } : undefined}
+        text="ABC"
+        textDirection="auto"
+        textStyle={{ textAlign, width: 100 }}
+      />
+    );
+    const renderer = render(label("right"));
+    const align = () =>
+      Object.assign(
+        {},
+        ...renderer.root.find((n) => n.props.accessible).props.style
+      ).justifyContent;
+    const nativeDirection = (x: number) => {
+      const marker = renderer.root.find(
+        (n) => n.props.testID === "slot-inline-start"
+      );
+      expect(marker.parent?.props.accessibilityElementsHidden).toBe(true);
+      act(() => marker.props.onLayout({ nativeEvent: { layout: { x } } }));
+    };
+    nativeDirection(1);
+    expect(align()).toBe("flex-start");
+    act(() => renderer.update(label("left")));
+    expect(align()).toBe("flex-end");
+    nativeDirection(0);
+    expect(align()).toBe("flex-start");
+    act(() => renderer.update(label("left", true)));
+    expect(align()).toBe("center");
+    act(() => renderer.unmount());
+  });
+
+  it(`keeps one rounded backing behind ${restLayout} wide exits, independent of ink relief`, () => {
+    jest.useFakeTimers();
+    __resetActiveRollsForTesting();
+    const ref = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText
+        controllerRef={ref}
+        options={{ bounce: 0, stagger: 400 }}
+        restLayout={restLayout}
+        style={{ backgroundColor: "blue", width: 140 }}
+        text="iiW"
+        textStyle={{
+          backgroundColor: "gold",
+          borderRadius: 8,
+          opacity: 0.5,
+          overflow: "hidden",
+        }}
+        warmupTexts={["ii"]}
+      />
+    );
+    act(() => {
+      for (const n of renderer.root.findAll((item) => !!item.props.onLayout)) {
+        const label = String(n.props.children);
+        n.props.onLayout({
+          nativeEvent: {
+            layout: {
+              height: 24,
+              width: [...label].reduce(
+                (sum, c) => sum + (c === "W" ? 20 : 5),
+                0
+              ),
+            },
+          },
+        });
+      }
+      jest.advanceTimersByTime(1);
+    });
+    const check = () => {
+      const wrapper = Object.assign(
+        {},
+        ...renderer.root.find((n) => n.props.accessible).props.style
+      );
+      expect(wrapper.backgroundColor).toBe("blue");
+      expect(wrapper.borderRadius).toBeUndefined();
+      expect(wrapper.overflow).toBeUndefined();
+      const back = renderer.root.find(
+        (n) => n.props.testID === "slot-label-backing"
+      );
+      const relief = back.parent?.props.style.at(-1).paddingHorizontal;
+      expect(Object.assign({}, ...back.props.style)).toMatchObject({
+        backgroundColor: "gold",
+        borderRadius: 8,
+        left: relief,
+        opacity: 0.5,
+        overflow: "hidden",
+        position: "absolute",
+        right: relief,
+      });
+      expect(back.parent?.children[0]).toBe(back);
+      for (const face of renderer.root.findAll((n) =>
+        ["AnimatedText", "Text"].includes(hostType(n))
+      )) {
+        expect(
+          Object.assign({}, ...face.props.style.flat()).backgroundColor
+        ).toBeUndefined();
+      }
+      return relief;
+    };
+    check();
+    act(() => ref.current?.set("ii"));
+    expect(check()).toBe(12);
+    act(() => {
+      jest.advanceTimersByTime(1800);
+    });
+    check();
     act(() => renderer.unmount());
   });
 }

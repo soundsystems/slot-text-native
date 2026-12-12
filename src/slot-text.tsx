@@ -94,19 +94,35 @@ export function __resetActiveRollsForTesting() {
 // TextStyle also accepts ViewStyle. Layout belongs to one outer box, never
 // the hidden prefix sizers or each individual painted face. Otherwise a
 // fixed width on "ABC" also fixes "A" and "AB", yielding advances [w,0,0].
-// Keep typography and paint identical across all three paths.
+// Rolling faces share clip relief with their neighbours. Painting a fill on
+// any one of those widened faces would cover the glyph beside it. Draw the
+// label background once behind the ink, inside the relief, not on the row.
+const BACKING_PROPERTY =
+  /^(?:background|border.*Radius$|borderCurve$|overflow$)/;
 const TEXT_PROPERTY =
   /^(?:font|text|background|shadow|boxShadow$|opacity$|color$|includeFontPadding$|letterSpacing$|lineHeight$|userSelect$|verticalAlign$|writingDirection$)/;
 
 function splitTextStyle(style: StyleProp<TextStyle>) {
   const typography: TextStyle = {};
   const layout: ViewStyle = {};
-  for (const [key, value] of Object.entries(StyleSheet.flatten(style) ?? {})) {
+  const flat = StyleSheet.flatten(style) ?? {};
+  const backing: ViewStyle | null =
+    flat.backgroundColor !== undefined || "experimental_backgroundImage" in flat
+      ? { opacity: flat.opacity }
+      : null;
+  for (const [key, value] of Object.entries(flat)) {
+    if (
+      backing &&
+      (BACKING_PROPERTY.test(key) || key === "experimental_backgroundImage")
+    ) {
+      Object.assign(backing, { [key]: value });
+      continue;
+    }
     Object.assign(TEXT_PROPERTY.test(key) ? typography : layout, {
       [key]: value,
     });
   }
-  return { layout, typography };
+  return { backing, layout, typography };
 }
 
 // Physical text alignment follows the writing direction of the row. Place
@@ -122,10 +138,7 @@ function labelAnchor(
   if (align !== "left" && align !== "right") {
     return;
   }
-  const rtl =
-    direction === "ltr" || direction === "rtl"
-      ? direction === "rtl"
-      : I18nManager.isRTL;
+  const rtl = direction === "rtl";
   const startOnRight = rtl !== reversed;
   return (align === "right") === startOnRight ? "flex-start" : "flex-end";
 }
@@ -243,10 +256,11 @@ export const SlotText: ForwardRefExoticComponent<
     },
     forwardedRef
   ) => {
-    const { layout, typography: flattenedTextStyle } = useMemo(
-      () => splitTextStyle(textStyle),
-      [textStyle]
-    );
+    const {
+      backing,
+      layout,
+      typography: flattenedTextStyle,
+    } = useMemo(() => splitTextStyle(textStyle), [textStyle]);
     const baseColor =
       typeof flattenedTextStyle?.color === "string"
         ? flattenedTextStyle.color
@@ -782,15 +796,23 @@ export const SlotText: ForwardRefExoticComponent<
       () => [flattenedTextStyle, styles.staticFace, { color: baseColor }],
       [baseColor, flattenedTextStyle]
     );
-    const { rowStyle, clipAnchor } = useMemo(() => {
+    // An auto row can inherit RTL inside an LTR app (or vice versa).
+    // Yoga positions a one-point start marker in a two-point row. Its local
+    // x changes with inherited direction, without measuring the label again.
+    const [nativeDirection, setNativeDirection] = useState<"ltr" | "rtl">(() =>
+      I18nManager.isRTL ? "rtl" : "ltr"
+    );
+    const onInlineStart = useCallback((event: LayoutChangeEvent) => {
+      setNativeDirection(event.nativeEvent.layout.x > 0.5 ? "rtl" : "ltr");
+    }, []);
+    const { rowStyle, clipAnchor, probe } = useMemo(() => {
       const writing =
         textDirection === "auto" ? null : { direction: textDirection };
-      const { direction, flexDirection } = StyleSheet.flatten<ViewStyle>([
-        layout,
-        writing,
-        style,
-      ]);
+      const { direction: explicit, flexDirection } =
+        StyleSheet.flatten<ViewStyle>([layout, writing, style]);
       const align = flattenedTextStyle.textAlign;
+      const inherited = explicit !== "ltr" && explicit !== "rtl";
+      const direction = inherited ? nativeDirection : explicit;
       const column =
         flexDirection === "column" || flexDirection === "column-reverse";
       const anchor = labelAnchor(
@@ -804,6 +826,7 @@ export const SlotText: ForwardRefExoticComponent<
       return {
         // If the mask shrinks below the run width, clip the distant edge.
         clipAnchor: labelAnchor(align, direction),
+        probe: inherited && (align === "left" || align === "right"),
         rowStyle: [
           styles.row,
           anchor ? placement : null,
@@ -812,7 +835,13 @@ export const SlotText: ForwardRefExoticComponent<
           style,
         ],
       };
-    }, [flattenedTextStyle.textAlign, layout, style, textDirection]);
+    }, [
+      flattenedTextStyle.textAlign,
+      layout,
+      style,
+      textDirection,
+      nativeDirection,
+    ]);
     // The label is the wrapper's sole in-flow child. It should align as a
     // unit, not redistribute space when a zero-width outgoing cell unmounts.
     // Equal, opposite relief protects ink without changing the advance.
@@ -854,7 +883,34 @@ export const SlotText: ForwardRefExoticComponent<
             text={runText}
           />
         ))}
+        {probe ? (
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            pointerEvents="none"
+            style={styles.probe}
+          >
+            <View
+              onLayout={onInlineStart}
+              style={styles.marker}
+              testID="slot-inline-start"
+            />
+          </View>
+        ) : null}
         <View style={maskStyle}>
+          {backing ? (
+            <View
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              style={[
+                styles.backing,
+                backing,
+                { left: overhang, right: overhang },
+              ]}
+              testID="slot-label-backing"
+            />
+          ) : null}
           {showSlots ? (
             entries.map((entry, index) => {
               const animation = rolling ? animations[index] : null;
@@ -1278,6 +1334,7 @@ const RollingSlot = memo(function RollingSlotImpl(props: RollingSlotProps) {
 });
 
 const styles = StyleSheet.create({
+  backing: { bottom: 0, position: "absolute", top: 0 },
   face: {
     bottom: 0,
     includeFontPadding: false,
@@ -1288,6 +1345,7 @@ const styles = StyleSheet.create({
     top: 0,
   },
   heldFace: { textAlign: "center" },
+  marker: { height: 1, width: 1 },
   mask: { overflow: "hidden" },
   measurePass: {
     flexDirection: "row",
@@ -1295,6 +1353,13 @@ const styles = StyleSheet.create({
     opacity: 0,
     position: "absolute",
     top: 0,
+  },
+  probe: {
+    flexDirection: "row",
+    height: 1,
+    opacity: 0,
+    position: "absolute",
+    width: 2,
   },
   row: {
     alignItems: "center",
