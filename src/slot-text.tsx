@@ -14,6 +14,7 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
+  I18nManager,
   type LayoutChangeEvent,
   Platform,
   type StyleProp,
@@ -95,7 +96,7 @@ export function __resetActiveRollsForTesting() {
 // fixed width on "ABC" also fixes "A" and "AB", yielding advances [w,0,0].
 // Keep typography and paint identical across all three paths.
 const TEXT_PROPERTY =
-  /^(?:font|text|color$|includeFontPadding$|letterSpacing$|lineHeight$|userSelect$|verticalAlign$|writingDirection$)/;
+  /^(?:font|text|background|shadow|boxShadow$|opacity$|color$|includeFontPadding$|letterSpacing$|lineHeight$|userSelect$|verticalAlign$|writingDirection$)/;
 
 function splitTextStyle(style: StyleProp<TextStyle>) {
   const typography: TextStyle = {};
@@ -106,6 +107,27 @@ function splitTextStyle(style: StyleProp<TextStyle>) {
     });
   }
   return { layout, typography };
+}
+
+// Physical text alignment follows the writing direction of the row. Place
+// the whole intrinsic label, not each advance. Wrapper distribution wins.
+function labelAnchor(
+  align: TextStyle["textAlign"],
+  direction: ViewStyle["direction"],
+  reversed = false
+): "center" | "flex-start" | "flex-end" | undefined {
+  if (align === "center") {
+    return "center";
+  }
+  if (align !== "left" && align !== "right") {
+    return;
+  }
+  const rtl =
+    direction === "ltr" || direction === "rtl"
+      ? direction === "rtl"
+      : I18nManager.isRTL;
+  const startOnRight = rtl !== reversed;
+  return (align === "right") === startOnRight ? "flex-start" : "flex-end";
 }
 
 interface GlyphSize {
@@ -760,15 +782,37 @@ export const SlotText: ForwardRefExoticComponent<
       () => [flattenedTextStyle, styles.staticFace, { color: baseColor }],
       [baseColor, flattenedTextStyle]
     );
-    const rowStyle = useMemo(
-      () => [
-        styles.row,
+    const { rowStyle, clipAnchor } = useMemo(() => {
+      const writing =
+        textDirection === "auto" ? null : { direction: textDirection };
+      const { direction, flexDirection } = StyleSheet.flatten<ViewStyle>([
         layout,
-        textDirection === "auto" ? null : { direction: textDirection },
+        writing,
         style,
-      ],
-      [layout, style, textDirection]
-    );
+      ]);
+      const align = flattenedTextStyle.textAlign;
+      const column =
+        flexDirection === "column" || flexDirection === "column-reverse";
+      const anchor = labelAnchor(
+        align,
+        direction,
+        flexDirection === "row-reverse"
+      );
+      const placement = column
+        ? { alignItems: anchor }
+        : { justifyContent: anchor };
+      return {
+        // If the mask shrinks below the run width, clip the distant edge.
+        clipAnchor: labelAnchor(align, direction),
+        rowStyle: [
+          styles.row,
+          anchor ? placement : null,
+          layout,
+          writing,
+          style,
+        ],
+      };
+    }, [flattenedTextStyle.textAlign, layout, style, textDirection]);
     // The label is the wrapper's sole in-flow child. It should align as a
     // unit, not redistribute space when a zero-width outgoing cell unmounts.
     // Equal, opposite relief protects ink without changing the advance.
@@ -776,9 +820,10 @@ export const SlotText: ForwardRefExoticComponent<
       () => [
         styles.row,
         styles.mask,
+        clipAnchor ? { justifyContent: clipAnchor } : null,
         { marginHorizontal: -overhang, paddingHorizontal: overhang },
       ],
-      [overhang]
+      [clipAnchor, overhang]
     );
 
     return (

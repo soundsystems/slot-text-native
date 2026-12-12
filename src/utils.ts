@@ -181,30 +181,33 @@ export function getWidthTiming(timing: SlotTiming): WidthTiming {
   };
 }
 
-function syncSwapWidths(
-  entries: TransitionPlan["entries"],
-  swapStart: number,
-  swapEnd: number,
-  maxEnd: number
-) {
-  // Stagger only the vertical roll of replacements. A growing cell and
-  // a shrinking neighbour must share width progress or the row pulses
-  // even between two words of identical width. Inserted and removed
-  // cells keep their own glyph-window timing.
-  // A held neighbour may change its kerned advance even when the
-  // transition only inserts or removes cells (no replacements).
-  if (swapEnd === 0) {
-    for (const entry of entries) {
-      if (!entry.animates) {
-        entry.width = { delay: 0, duration: Math.max(1, maxEnd) };
-      }
+function syncSwapWidths(entries: TransitionPlan["entries"]) {
+  // Replacements and their held neighbours resize together. For a pure
+  // insertion or removal only the changing cells define the width window:
+  // the tint and any delayed incoming face never move the rest of the row.
+  const swaps = entries.some(
+    (entry) =>
+      entry.animates && entry.fromChar !== EMPTY && entry.toChar !== EMPTY
+  );
+  let start = Number.POSITIVE_INFINITY;
+  let end = 0;
+  for (const entry of entries) {
+    if (
+      !entry.animates ||
+      (swaps && (entry.fromChar === EMPTY || entry.toChar === EMPTY))
+    ) {
+      continue;
     }
-  } else {
-    const swapWidth = { delay: swapStart, duration: swapEnd - swapStart };
-    for (const entry of entries) {
-      if (entry.fromChar !== EMPTY && entry.toChar !== EMPTY) {
-        entry.width = swapWidth;
-      }
+    start = Math.min(start, entry.width.delay);
+    end = Math.max(end, entry.width.delay + entry.width.duration);
+  }
+  if (end === 0) {
+    return;
+  }
+  const shared = { delay: start, duration: end - start };
+  for (const entry of entries) {
+    if (entry.fromChar !== EMPTY && entry.toChar !== EMPTY) {
+      entry.width = shared;
     }
   }
 }
@@ -238,8 +241,6 @@ export function buildTransitionPlan(
   const glyphTotal = rawTo.length;
   const entries: TransitionPlan["entries"] = [];
   let maxEnd = 0;
-  let swapStart = Number.POSITIVE_INFINITY;
-  let swapEnd = 0;
   let changed = false;
 
   for (let index = 0; index < maxLen; index += 1) {
@@ -288,21 +289,16 @@ export function buildTransitionPlan(
 
     // When the incoming face leads (negative exitOffset), its end can
     // precede the outgoing face and the cell's own width transition.
-    maxEnd = Math.max(
-      maxEnd,
-      width.delay + width.duration,
-      exitDelay + timing.duration + (options.color ? options.colorFade : 0)
-    );
-
-    // Inserted and removed cells keep their own slide window. Replacements
-    // are re-synced together once every window is known.
-    if (fromChar !== EMPTY && toChar !== EMPTY) {
-      swapStart = Math.min(swapStart, width.delay);
-      swapEnd = Math.max(swapEnd, width.delay + width.duration);
+    maxEnd = Math.max(maxEnd, width.delay + width.duration);
+    if (toChar !== EMPTY) {
+      maxEnd = Math.max(
+        maxEnd,
+        colorDelay + (options.color ? options.colorFade : 0)
+      );
     }
   }
 
-  syncSwapWidths(entries, swapStart, swapEnd, maxEnd);
+  syncSwapWidths(entries);
 
   return {
     changed,

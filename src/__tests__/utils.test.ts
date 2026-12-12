@@ -364,3 +364,46 @@ it("does not resize a late replacement during a held prefix", () => {
   });
   expect(plan.entries[4].width).toEqual({ delay: 320, duration: 300 });
 });
+
+for (const [from, to] of [
+  ["AV", "V"],
+  ["V", "AV"],
+] as const) {
+  it(`does not delay held widths for tint or offset during ${from} to ${to}`, () => {
+    for (const exitOffset of [-100, 0, 100]) {
+      const plan = (colorFade: number) =>
+        buildTransitionPlan(from, to, {
+          align: "end",
+          bounce: 0,
+          color: "#ff0000",
+          colorFade,
+          duration: 200,
+          exitOffset,
+          stagger: 0,
+        });
+      const plain = plan(0);
+      const tinted = plan(600);
+      const [moving, held] = tinted.entries;
+      expect(held.animates).toBe(false);
+      expect(held.width).toEqual(moving.width);
+      expect(held.width).toEqual(plain.entries[1].width);
+      const insert = from === "V";
+      const widthAt = (time: number) => {
+        const progress = ({ delay, duration }: typeof held.width) =>
+          Math.min(1, Math.max(0, (time - delay) / duration));
+        const a = progress(moving.width);
+        const v = progress(held.width);
+        return insert ? 10 * a + 10 - 3 * v : 10 * (1 - a) + 7 + 3 * v;
+      };
+      const until = moving.width.delay + moving.width.duration;
+      expect(widthAt(until / 2)).toBeCloseTo(13.5);
+      expect(widthAt(until)).toBe(insert ? 17 : 10);
+      expect(widthAt(tinted.total)).toBe(widthAt(until));
+      if (insert) {
+        expect(tinted.total).toBeGreaterThan(moving.colorDelay + 600);
+      } else {
+        expect(tinted.total).toEqual(plain.total);
+      }
+    }
+  });
+}

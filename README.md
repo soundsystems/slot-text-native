@@ -215,7 +215,7 @@ No preset at all gives the library default: a springy 300 ms roll.
 |---|---|---|
 | `text` | — | The label. A change rolls to it. |
 | `options` | | Roll options. Safe to pass inline — a new object identity never re-fires a roll. |
-| `textStyle` | | Font styling for the label, glyphs and literal prefixes. View properties such as width or margin apply once to the wrapper; explicit `style` takes precedence. |
+| `textStyle` | | Font and paint for the label and glyphs. Layout such as width or margin applies once to the wrapper; explicit `style` takes precedence. |
 | `style` | | Wrapper layout. Alignment and distribution position the label as a unit. For glyph spacing use `textStyle.letterSpacing`, not `gap` or `columnGap`. |
 | `controllerRef` | | Ref receiving the imperative controller. |
 | `revision` | | Change it to re-roll the *same* text. Pair with `skipUnchanged: false` for a full spin. |
@@ -232,6 +232,10 @@ No preset at all gives the library default: a springy 300 ms roll.
 Cell advances use the font’s spacing for the whole string. Both modes use
 the same measured widths at the start and end of a roll. Layout styles
 such as `gap` apply only to the wrapper, not between individual cells.
+In a wider box, `textStyle.textAlign` (`left`, `center` or `right`) places
+the label as a unit unless you explicitly align it with `style`. Use
+`textStyle` for glyph background and opacity, or `style` for a continuous
+background behind the whole label.
 
 - **`"text"`** — one plain `<Text>` at rest. Cheapest, and native pair spacing
   is pixel-perfect while the label sits still; during a roll each glyph is
@@ -290,7 +294,8 @@ from a UI-thread clock means the wave finishes even when JavaScript doesn't.
 Cell widths come from measuring every prefix of the string in one hidden pass:
 adjacent-prefix differences give each glyph's advance *inside the string*,
 including kerning. A roll uses the measured widths of both labels, subject
-to native layout rounding. Replacement cells resize together.
+to native layout rounding. Replacement cells resize together. Incoming
+tint fades do not extend the width animation of a held neighbour.
 Inserted and removed cells resize on their own staggered timelines. An inserted
 cell starts opening at its scheduled time. Its face enters `exitOffset` ms
 later (earlier for a negative offset). During a mixed roll

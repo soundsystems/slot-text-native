@@ -1078,3 +1078,98 @@ it("measures literal spaces in runs while keeping glyph placeholders hidden", ()
   ).toBe("A B");
   act(() => renderer.unmount());
 });
+
+for (const restLayout of ["text", "slots"] as const) {
+  it(`anchors the whole ${restLayout} label as its width changes`, () => {
+    jest.useFakeTimers();
+    __resetActiveRollsForTesting();
+    const ref = createRef<SlotTextController>();
+    const label = (
+      textAlign: "left" | "center" | "right",
+      textDirection: "ltr" | "rtl",
+      override = false
+    ) => (
+      <SlotText
+        controllerRef={ref}
+        restLayout={restLayout}
+        style={override ? { justifyContent: "space-around" } : undefined}
+        text="ABC"
+        textDirection={textDirection}
+        textStyle={{ textAlign, width: 100 }}
+        warmupTexts={["A"]}
+      />
+    );
+    const renderer = render(label("right", "ltr"));
+    measure(renderer);
+    const align = () => {
+      const outer = renderer.root.find((n) => n.props.accessible);
+      return Object.assign({}, ...outer.props.style).justifyContent;
+    };
+    expect(align()).toBe("flex-end");
+    act(() => ref.current?.set("A"));
+    expect(align()).toBe("flex-end");
+    act(() => {
+      jest.advanceTimersByTime(1500);
+    });
+    expect(align()).toBe("flex-end");
+    act(() => ref.current?.set("ABC"));
+    expect(align()).toBe("flex-end");
+    act(() => {
+      jest.advanceTimersByTime(1500);
+    });
+    act(() => renderer.update(label("center", "ltr")));
+    expect(align()).toBe("center");
+    act(() => renderer.update(label("right", "rtl")));
+    expect(align()).toBe("flex-start");
+    act(() => renderer.update(label("left", "rtl")));
+    expect(align()).toBe("flex-end");
+    act(() => renderer.update(label("right", "ltr", true)));
+    expect(align()).toBe("space-around");
+    act(() => renderer.unmount());
+  });
+
+  it(`keeps text paint independent of the ${restLayout} wrapper at rest and during a roll`, () => {
+    jest.useFakeTimers();
+    __resetActiveRollsForTesting();
+    const ref = createRef<SlotTextController>();
+    const paint = {
+      backgroundColor: "gold",
+      opacity: 0.5,
+      textShadowColor: "purple",
+    };
+    const renderer = render(
+      <SlotText
+        controllerRef={ref}
+        restLayout={restLayout}
+        style={{ backgroundColor: "blue", width: 120 }}
+        text="AV"
+        textStyle={paint}
+        warmupTexts={["AX"]}
+      />
+    );
+    const check = () => {
+      const wrapper = renderer.root.find((n) => n.props.accessible);
+      const row = Object.assign({}, ...wrapper.props.style);
+      expect(row.backgroundColor).toBe("blue");
+      expect(row.opacity).toBeUndefined();
+      const faces = renderer.root.findAll(
+        (n) =>
+          ["AnimatedText", "Text"].includes(hostType(n)) && !n.props.onLayout
+      );
+      for (const face of faces) {
+        expect(Object.assign({}, ...face.props.style.flat())).toMatchObject(
+          paint
+        );
+      }
+      return faces.map((n) => n.props.children);
+    };
+    for (const n of renderer.root.findAll((node) => !!node.props.onLayout)) {
+      expect(Object.assign({}, ...n.props.style).opacity).toBe(0);
+    }
+    measure(renderer);
+    expect(check().join("")).toBe("AV");
+    act(() => ref.current?.set("AX"));
+    expect(check().join("")).toBe("AVX");
+    act(() => renderer.unmount());
+  });
+}
