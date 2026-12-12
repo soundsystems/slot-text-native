@@ -119,14 +119,15 @@ export type SlotTextControllerRef = RefObject<SlotTextController | null>;
 /**
  * How the label lays out when nothing is rolling.
  *
+ * Cell widths are kerning-true in both modes, so the row never re-flows when
+ * a roll starts or settles.
+ *
  * - "text" (default): one plain `<Text>`. Cheapest at rest and keeps native
- *   kerning, but the row re-flows to per-glyph cells when a roll starts, so a
- *   kerning-heavy font shifts slightly at the start and end of each roll.
- * - "slots": the per-glyph cells stay mounted. Matches the web library exactly
- *   — no re-flow, and repeat rolls reuse the mounted views instead of
- *   remounting them — at the cost of one view per character at rest, and
- *   kerning is lost permanently. Prefer it for labels that animate often
- *   (counters, live values) and "text" for labels that rarely change.
+ *   pair spacing while the label sits still.
+ * - "slots": the per-glyph cells stay mounted, so repeat rolls reuse the
+ *   mounted views instead of remounting them, at the cost of one view per
+ *   character at rest. Prefer it for labels that animate often (counters,
+ *   live values) and "text" for labels that rarely change.
  */
 export type SlotRestLayout = "slots" | "text";
 
@@ -201,4 +202,11 @@ export interface SlotTextProps {
    * label will cycle through — "0123456789" for a counter, "$.,%" for money.
    */
   warmupChars?: string;
+  /**
+   * Whole strings whose kerned advances are measured at mount. A string's
+   * first roll otherwise waits one layout pass for its advances (they are
+   * cached after that); pass the exact labels a control cycles through and
+   * every roll starts on the same frame.
+   */
+  warmupTexts?: readonly string[];
 }

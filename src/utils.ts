@@ -159,25 +159,22 @@ export interface WidthTiming {
   duration: number;
 }
 
-export function getWidthTiming(
-  fromChar: string,
-  toChar: string,
-  timing: SlotTiming
-): WidthTiming {
-  if (toChar === EMPTY) {
-    return {
-      delay: timing.base + Math.round(timing.duration * 0.55),
-      duration: Math.max(140, Math.round(timing.duration * 0.6)),
-    };
-  }
-
-  if (fromChar === EMPTY) {
-    return {
-      delay: timing.base,
-      duration: Math.max(140, Math.round(timing.duration * 0.45)),
-    };
-  }
-
+/**
+ * Every cell's width animates over exactly its glyph's slide window.
+ * Replacement cells are later re-synced to one shared window (see
+ * `syncSwapWidths`) so equal-width swaps never pulse the row.
+ *
+ * Upstream opens growing cells early (fixed 140ms) and holds shrinking cells
+ * at full width until 55% before closing late — protecting glyphs from
+ * lateral clipping at the cost of the ROW's total width lurching: it expands
+ * past both endpoints early in a roll, then snaps back near the end, which
+ * reads as layout shift on counters whose length changes. Syncing width to
+ * the glyph's own motion makes the total width glide monotonically from old
+ * to new with the stagger wave. A growing cell still finishes opening before
+ * its glyph lands (the glyph trails by `exitOffset`), and a shrinking cell
+ * narrows exactly while its glyph slides out of the band.
+ */
+export function getWidthTiming(timing: SlotTiming): WidthTiming {
   return {
     delay: timing.base,
     duration: timing.duration,
@@ -191,8 +188,8 @@ function syncSwapWidths(
 ) {
   // Stagger only the vertical roll of replacements. A growing cell and
   // a shrinking neighbour must share width progress or the row pulses
-  // even between two words of identical width. Keep the special open
-  // and close timings for inserted and removed cells.
+  // even between two words of identical width. Inserted and removed
+  // cells keep their own glyph-window timing.
   if (swapEnd > 0) {
     const swapWidth = { delay: swapStart, duration: swapEnd - swapStart };
     for (const entry of entries) {
@@ -269,7 +266,7 @@ export function buildTransitionPlan(
 
     changed = true;
     const timing = getGlyphTiming(index, glyphTotal, toChar, options);
-    const width = getWidthTiming(fromChar, toChar, timing);
+    const width = getWidthTiming(timing);
     const exitDelay = timing.base + options.exitOffset;
     const colorDelay = exitDelay + timing.duration;
 
@@ -281,6 +278,8 @@ export function buildTransitionPlan(
       timing,
       tint: resolveSlotColor(options.color, index, glyphTotal),
       toChar,
+      // Width tracks the glyph's own slide window, so it always finishes
+      // inside exitDelay + duration and never extends the total.
       width,
     });
 
@@ -289,9 +288,9 @@ export function buildTransitionPlan(
       exitDelay + timing.duration + (options.color ? options.colorFade : 0)
     );
 
-    if (fromChar === EMPTY || toChar === EMPTY) {
-      maxEnd = Math.max(maxEnd, width.delay + width.duration);
-    } else {
+    // Inserted and removed cells keep their own slide window. Replacements
+    // are re-synced together once every window is known.
+    if (fromChar !== EMPTY && toChar !== EMPTY) {
       swapStart = Math.min(swapStart, width.delay);
       swapEnd = Math.max(swapEnd, width.delay + width.duration);
     }

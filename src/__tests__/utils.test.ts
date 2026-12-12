@@ -62,24 +62,114 @@ describe("getGlyphTiming", () => {
 describe("getWidthTiming", () => {
   const timing = { base: 100, duration: 300, tilt: 0 };
 
-  it("opens an empty cell before the glyph rolls in", () => {
-    expect(getWidthTiming("", "a", timing)).toEqual({
-      delay: 100,
-      duration: 140,
-    });
-  });
-
-  it("holds full width until the outgoing glyph has visibly rolled", () => {
-    expect(getWidthTiming("a", "", timing)).toEqual({
-      delay: 265,
-      duration: 180,
-    });
-  });
-
-  it("resizes alongside the roll for a glyph-to-glyph swap", () => {
-    expect(getWidthTiming("a", "b", timing)).toEqual({
+  it("tracks the glyph's own slide window", () => {
+    expect(getWidthTiming(timing)).toEqual({
       delay: 100,
       duration: 300,
+    });
+  });
+
+  it("finishes opening before a trailing glyph lands", () => {
+    // The incoming glyph lands at base + exitOffset + duration; the cell is
+    // fully open at base + duration, exitOffset earlier.
+    const width = getWidthTiming(timing);
+    const exitOffset = 50;
+    expect(width.delay + width.duration).toBeLessThan(
+      timing.base + exitOffset + timing.duration
+    );
+  });
+});
+
+describe("row width during a roll", () => {
+  // The renderer's width interpolation, reproduced with a monotone stand-in
+  // easing: summed across cells it must glide from the old total to the new
+  // one. Before widths were synced to the glyph windows, a shrinking counter
+  // expanded PAST its starting width, then snapped down near the end.
+  const widths: Record<string, number> = { ",": 12, ".": 12, $: 28 };
+  for (const digit of "0123456789") {
+    widths[digit] = 30;
+  }
+  // Replacement cells share one window (so equal-width swaps never pulse)
+  // while inserted and removed cells keep their own glyph window, so the
+  // total can drift a few pixels outside the envelope mid-roll. The old
+  // behaviour overshot by tens of pixels.
+  const TOLERANCE = 6;
+  const ease = (t: number) => t * (2 - t);
+  const progress = (elapsed: number, delay: number, duration: number) => {
+    if (duration <= 0) {
+      return 1;
+    }
+    const t = (elapsed - delay) / duration;
+    if (t <= 0) {
+      return 0;
+    }
+    return t >= 1 ? 1 : t;
+  };
+  const rowWidthAt = (
+    plan: ReturnType<typeof buildTransitionPlan>,
+    elapsed: number
+  ) =>
+    plan.entries.reduce((sum, entry) => {
+      const fromW = widths[entry.fromChar] ?? 0;
+      const toW = widths[entry.toChar] ?? 0;
+      if (!entry.animates) {
+        return sum + toW;
+      }
+      const t = ease(
+        progress(elapsed, entry.width.delay, entry.width.duration)
+      );
+      return sum + fromW + (toW - fromW) * t;
+    }, 0);
+
+  it("glides monotonically when a counter loses digits", () => {
+    const plan = buildTransitionPlan("$9,930.25", "$148.75", { align: "end" });
+    const start = rowWidthAt(plan, 0);
+    const end = rowWidthAt(plan, plan.total);
+
+    let previous = start;
+    for (let t = 0; t <= plan.total; t += 16) {
+      const width = rowWidthAt(plan, t);
+      // Stays inside the endpoint envelope, give or take a few pixels.
+      expect(width).toBeLessThanOrEqual(start + TOLERANCE);
+      expect(width).toBeGreaterThanOrEqual(end - TOLERANCE);
+      // And never moving back toward the old width.
+      expect(width).toBeLessThanOrEqual(previous + TOLERANCE);
+      previous = width;
+    }
+    expect(end).toBeLessThan(start);
+  });
+
+  it("glides monotonically when a counter gains digits", () => {
+    const plan = buildTransitionPlan("$148.75", "$9,930.25", { align: "end" });
+    const start = rowWidthAt(plan, 0);
+    const end = rowWidthAt(plan, plan.total);
+
+    let previous = start;
+    for (let t = 0; t <= plan.total; t += 16) {
+      const width = rowWidthAt(plan, t);
+      expect(width).toBeGreaterThanOrEqual(start - TOLERANCE);
+      expect(width).toBeLessThanOrEqual(end + TOLERANCE);
+      expect(width).toBeGreaterThanOrEqual(previous - TOLERANCE);
+      previous = width;
+    }
+    expect(end).toBeGreaterThan(start);
+  });
+});
+
+describe("buildTransitionPlan width windows", () => {
+  it("shares one width window across replacement cells", () => {
+    const plan = buildTransitionPlan("Wi", "iW");
+    const [first, second] = plan.entries;
+    expect(first?.width).toEqual(second?.width);
+  });
+
+  it("keeps inserted and removed cells on their own glyph window", () => {
+    const plan = buildTransitionPlan("99", "100", { align: "end" });
+    const [inserted] = plan.entries;
+    expect(inserted?.fromChar).toBe("");
+    expect(inserted?.width).toEqual({
+      delay: inserted?.timing.base,
+      duration: inserted?.timing.duration,
     });
   });
 });

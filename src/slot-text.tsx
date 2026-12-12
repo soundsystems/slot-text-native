@@ -59,6 +59,16 @@ const DEGREES_PER_BOUNCE = 5;
 // mid-roll — most visibly on the first letter of a word.
 const INK_BLEED_RATIO = 0.08;
 const EMPTY_SIZES: ReadonlyMap<string, GlyphSize> = new Map();
+const EMPTY_RUNS: ReadonlyMap<string, number[]> = new Map();
+const EMPTY_ADVANCES: number[] = [];
+
+function countLeadingEmpty(chars: string[]): number {
+  let count = 0;
+  while (count < chars.length && chars[count] === "") {
+    count += 1;
+  }
+  return count;
+}
 
 // Cap on simultaneous rolls across every mounted SlotText. A screen-wide data
 // change (re-sorting a virtualized list, say) can retarget dozens of labels in
@@ -86,8 +96,21 @@ interface GlyphSize {
 
 interface GlyphMetrics {
   key: string;
+  /**
+   * Kerning-true per-cell advances, one array per measured string, derived
+   * from prefix widths: advance[i] = width(text[0..i]) - width(text[0..i-1]).
+   * Summed they reproduce the kerned width of the whole string exactly, so a
+   * roll never re-flows the row against its resting text.
+   */
+  runs: Map<string, number[]>;
+  /** Per-glyph boxes: heights for the roll band, widths for warm-up. */
   sizes: Map<string, GlyphSize>;
 }
+
+// Strings whose advances stay cached per text style. Counters mint a new
+// string every tick, so the run cache is bounded LRU-style; the handful of
+// strings a label cycles through always stay warm.
+const MAX_CACHED_RUNS = 24;
 
 interface TransitionState {
   key: number;
@@ -162,6 +185,7 @@ export const SlotText: ForwardRefExoticComponent<
       textDirection = "ltr",
       textStyle,
       warmupChars,
+      warmupTexts,
     },
     forwardedRef
   ) => {
@@ -324,12 +348,14 @@ export const SlotText: ForwardRefExoticComponent<
     );
     const [metrics, setMetrics] = useState<GlyphMetrics>(() => ({
       key: styleKey,
+      runs: new Map(),
       sizes: new Map(),
     }));
     if (metrics.key !== styleKey) {
-      setMetrics({ key: styleKey, sizes: new Map() });
+      setMetrics({ key: styleKey, runs: new Map(), sizes: new Map() });
     }
     const sizes = metrics.key === styleKey ? metrics.sizes : EMPTY_SIZES;
+    const runs = metrics.key === styleKey ? metrics.runs : EMPTY_RUNS;
 
     // onLayout fires once per glyph. Buffering the batch and committing it in
     // a single update turns N re-renders per measure pass into one.
@@ -376,9 +402,68 @@ export const SlotText: ForwardRefExoticComponent<
               next.set(key, value);
             }
 
-            return { key: current.key, sizes: next };
+            return { key: current.key, runs: current.runs, sizes: next };
           });
         }, 0);
+      },
+      []
+    );
+
+    // Prefix widths arrive one per sizer; a run commits only once every
+    // prefix of its string has landed, so advances are always a complete,
+    // internally consistent set.
+    const pendingRunsRef = useRef<
+      Map<string, { cums: (number | undefined)[]; remaining: number }>
+    >(new Map());
+    const onPrefixMeasured = useCallback(
+      (
+        measuredKey: string,
+        runText: string,
+        index: number,
+        count: number,
+        width: number
+      ) => {
+        const pending = pendingRunsRef.current;
+        // Keyed by style too, so a font change mid-measure never mixes
+        // prefix widths from two different styles into one run.
+        const pendingKey = `${measuredKey}\u0000${runText}`;
+        let entry = pending.get(pendingKey);
+        if (!entry || entry.cums.length !== count) {
+          entry = {
+            cums: new Array<number | undefined>(count),
+            remaining: count,
+          };
+          pending.set(pendingKey, entry);
+        }
+        if (entry.cums[index] !== undefined) {
+          return;
+        }
+        entry.cums[index] = width;
+        entry.remaining -= 1;
+        if (entry.remaining > 0) {
+          return;
+        }
+
+        pending.delete(pendingKey);
+        const cums = entry.cums as number[];
+        const advances = cums.map((cum, i) => cum - (cums[i - 1] ?? 0));
+        setMetrics((current) => {
+          if (current.key !== measuredKey || current.runs.has(runText)) {
+            return current;
+          }
+
+          const next = new Map(current.runs);
+          while (next.size >= MAX_CACHED_RUNS) {
+            const oldest = next.keys().next().value;
+            if (oldest === undefined) {
+              break;
+            }
+            next.delete(oldest);
+          }
+          next.set(runText, advances);
+
+          return { key: measuredKey, runs: next, sizes: current.sizes };
+        });
       },
       []
     );
@@ -418,7 +503,36 @@ export const SlotText: ForwardRefExoticComponent<
       return [...wanted].filter((char) => !sizes.has(char));
     }, [involvedChars, sizes, warmupList]);
 
-    const measured = involvedChars.every((char) => sizes.has(char));
+    // End-aligned plans pad the shorter side at the front with empty cells;
+    // advances index against the real string, so cells skip the padding.
+    const fromText = useMemo(() => fromChars.join(""), [fromChars]);
+    const toText = useMemo(() => toChars.join(""), [toChars]);
+    const padFrom = countLeadingEmpty(fromChars);
+    const padTo = countLeadingEmpty(toChars);
+    const fromRun = fromText === "" ? EMPTY_ADVANCES : runs.get(fromText);
+    const toRun = toText === "" ? EMPTY_ADVANCES : runs.get(toText);
+    // The roll gates on the advances of the two strings it is between;
+    // warm-up texts measure alongside without gating anything.
+    const neededRunTexts = useMemo(
+      () =>
+        [...new Set(transition.settled ? [toText] : [fromText, toText])].filter(
+          (value) => value !== ""
+        ),
+      [fromText, toText, transition.settled]
+    );
+    const missingRunTexts = useMemo(() => {
+      const wanted = new Set(neededRunTexts);
+      for (const value of warmupTexts ?? []) {
+        if (value !== "") {
+          wanted.add(value);
+        }
+      }
+      return [...wanted].filter((value) => !runs.has(value));
+    }, [neededRunTexts, runs, warmupTexts]);
+    const runsReady = neededRunTexts.every((value) => runs.has(value));
+
+    const measured =
+      runsReady && involvedChars.every((char) => sizes.has(char));
     const rolling = !transition.settled && measured;
 
     let glyphHeight = 0;
@@ -468,13 +582,17 @@ export const SlotText: ForwardRefExoticComponent<
       const outY = planOptions.direction === "down" ? travel : -travel;
       const inY = planOptions.direction === "down" ? -travel : travel;
 
-      return entries.map((entry) => {
+      return entries.map((entry, index) => {
         if (!entry.animates) {
           return null;
         }
 
-        const fromWidth = sizes.get(entry.fromChar)?.width ?? 0;
-        const toWidth = sizes.get(entry.toChar)?.width ?? 0;
+        // Kerning-true advances: each cell is as wide as its glyph is inside
+        // the whole string, so the summed row matches the kerned text exactly
+        // at both ends of the roll.
+        const fromWidth =
+          entry.fromChar === "" ? 0 : (fromRun?.[index - padFrom] ?? 0);
+        const toWidth = entry.toChar === "" ? 0 : (toRun?.[index - padTo] ?? 0);
         const widthChanges = fromWidth !== toWidth;
 
         return {
@@ -494,7 +612,17 @@ export const SlotText: ForwardRefExoticComponent<
           widthDuration: widthChanges ? entry.width.duration : 0,
         } satisfies GlyphAnimation;
       });
-    }, [baseColor, entries, glyphHeight, planOptions, rolling, sizes]);
+    }, [
+      baseColor,
+      entries,
+      fromRun,
+      glyphHeight,
+      padFrom,
+      padTo,
+      planOptions,
+      rolling,
+      toRun,
+    ]);
 
     // One clock for the whole label. Every glyph derives its own slice of the
     // stagger from it, so a roll costs a single animation no matter how long
@@ -523,7 +651,7 @@ export const SlotText: ForwardRefExoticComponent<
       machineRef.current?.notePainted();
     }, [clock, epoch, rolling, total, transition.key]);
 
-    const settledText = toChars.join("");
+    const settledText = toText;
     useEffect(() => {
       if (!(liveRegion && transition.settled)) {
         return;
@@ -582,6 +710,15 @@ export const SlotText: ForwardRefExoticComponent<
             sizerStyle={sizerStyle}
           />
         ) : null}
+        {missingRunTexts.map((runText) => (
+          <RunMeasurePass
+            key={runText}
+            metricsKey={styleKey}
+            onPrefixMeasured={onPrefixMeasured}
+            sizerStyle={sizerStyle}
+            text={runText}
+          />
+        ))}
         {showSlots ? (
           entries.map((entry, index) => {
             const animation = rolling ? animations[index] : null;
@@ -596,7 +733,7 @@ export const SlotText: ForwardRefExoticComponent<
                   height={glyphHeight}
                   key={key}
                   overhang={overhang}
-                  width={sizes.get(char)?.width ?? 0}
+                  width={toRun?.[index - padTo] ?? 0}
                 />
               );
             }
@@ -683,8 +820,101 @@ const Sizer = memo(function SizerImpl({
   );
 
   return (
-    <Text onLayout={handleLayout} style={sizerStyle}>
+    <Text onLayout={handleLayout} style={sizerStyle} testID="slot-glyph-sizer">
       {glyph(char)}
+    </Text>
+  );
+});
+
+interface RunMeasurePassProps {
+  metricsKey: string;
+  onPrefixMeasured: (
+    key: string,
+    text: string,
+    index: number,
+    count: number,
+    width: number
+  ) => void;
+  sizerStyle: StyleProp<TextStyle>;
+  text: string;
+}
+
+/**
+ * Measures every prefix of a string in one hidden pass. Adjacent-prefix
+ * differences give each glyph's advance inside the whole string — kerning
+ * included — which per-glyph boxes cannot provide.
+ */
+const RunMeasurePass = memo(function RunMeasurePassImpl({
+  metricsKey,
+  onPrefixMeasured,
+  sizerStyle,
+  text,
+}: RunMeasurePassProps) {
+  const prefixes = useMemo(() => {
+    const chars = splitGraphemes(text);
+    return chars.map((_, index) =>
+      chars
+        .slice(0, index + 1)
+        .map(glyph)
+        .join("")
+    );
+  }, [text]);
+
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      pointerEvents="none"
+      style={styles.measurePass}
+    >
+      {prefixes.map((prefix, index) => (
+        <PrefixSizer
+          count={prefixes.length}
+          index={index}
+          key={index}
+          metricsKey={metricsKey}
+          onPrefixMeasured={onPrefixMeasured}
+          prefix={prefix}
+          sizerStyle={sizerStyle}
+          text={text}
+        />
+      ))}
+    </View>
+  );
+});
+
+interface PrefixSizerProps extends Omit<RunMeasurePassProps, "text"> {
+  count: number;
+  index: number;
+  prefix: string;
+  text: string;
+}
+
+const PrefixSizer = memo(function PrefixSizerImpl({
+  count,
+  index,
+  metricsKey,
+  onPrefixMeasured,
+  prefix,
+  sizerStyle,
+  text,
+}: PrefixSizerProps) {
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onPrefixMeasured(
+        metricsKey,
+        text,
+        index,
+        count,
+        event.nativeEvent.layout.width
+      );
+    },
+    [count, index, metricsKey, onPrefixMeasured, text]
+  );
+
+  return (
+    <Text onLayout={handleLayout} style={sizerStyle} testID="slot-run-sizer">
+      {prefix}
     </Text>
   );
 });

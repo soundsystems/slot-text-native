@@ -221,6 +221,7 @@ No preset at all gives the library default: a springy 300 ms roll.
 | `revision` | | Change it to re-roll the *same* text. Pair with `skipUnchanged: false` for a full spin. |
 | `restLayout` | `"text"` | `"text"` is cheapest at rest; `"slots"` keeps cells mounted. See below. |
 | `warmupChars` | | Glyphs to measure at mount so the first roll starts instantly. |
+| `warmupTexts` | | Whole strings whose kerned advances are measured at mount. See `warmupChars`. |
 | `respectReducedMotion` | `true` | Collapse rolls to instant swaps when the OS asks. |
 | `textDirection` | `"ltr"` | Writing direction of the cell row. |
 | `liveRegion` | `false` | Announce settled text to screen readers. |
@@ -228,25 +229,37 @@ No preset at all gives the library default: a springy 300 ms roll.
 
 ### `restLayout`
 
-- **`"text"`** — one plain `<Text>` at rest. Cheapest, and native kerning is
-  preserved while the label sits still. The row re-flows into cells when a roll
-  starts, so a kerning-heavy font shifts slightly at each end of a roll.
-- **`"slots"`** — cells stay mounted. No re-flow, and repeat rolls reuse the
-  views instead of remounting them. Costs one view per character at rest, and
-  kerning is lost permanently.
+Cell advances are kerning-true — each cell is exactly as wide as its glyph is
+inside the whole string — so the row's total width never changes when a roll
+starts or settles, in either mode.
+
+- **`"text"`** — one plain `<Text>` at rest. Cheapest, and native pair spacing
+  is pixel-perfect while the label sits still; during a roll each glyph is
+  centred in its own cell, a sub-pixel nudge per letter.
+- **`"slots"`** — cells stay mounted. Repeat rolls reuse the views instead of
+  remounting them, at the cost of one view per character at rest.
 
 `"slots"` for labels that animate often (counters, live values); `"text"` for
 labels that rarely change. `SlotCounter` picks `"slots"` for you.
 
-### `warmupChars`
+### `warmupChars` and `warmupTexts`
 
 A glyph can only roll once it's been measured, and measurement costs a layout
-pass. The initial text is measured at mount — pass whatever else the label will
-cycle through and the first roll starts on the same frame as every later one:
+pass — glyph boxes for the roll band, and each string's kerned advances for
+the cell widths. The initial text is measured at mount; pass whatever else the
+label will cycle through and every roll starts on the same frame:
 
 ```tsx
-<SlotText text={sortLabel} warmupChars="Recently addedLowest priceTop rated" />
+<SlotText
+  text={sortLabel}
+  warmupChars="Recently addedLowest priceTop rated"
+  warmupTexts={["Recently added", "Lowest price", "Top rated"]}
+/>
 ```
+
+Without `warmupTexts`, a string's first roll waits one layout pass (~a frame)
+for its advances and they are cached from then on. Counters skip this concern:
+every value is a new string, so `SlotCounter` simply pays the one frame.
 
 ## Example app
 
@@ -273,10 +286,13 @@ That matters for more than allocation counts. A timer-driven stagger — one
 thread blocks on app work. Declaring the whole timeline up front and reading it
 from a UI-thread clock means the wave finishes even when JavaScript doesn't.
 
-Glyph widths come from a measured, per-style cache, so each cell resizes to the
-exact width of the glyph arriving in it, eased so a wide outgoing glyph is
-never cropped by a narrowing cell. Text is segmented with `Intl.Segmenter`, so
-ZWJ emoji (👨‍👩‍👧) and combining marks stay in one cell.
+Cell widths come from measuring every prefix of the string in one hidden pass:
+adjacent-prefix differences give each glyph's advance *inside the string*,
+kerning included, so the summed cells reproduce the kerned width exactly and a
+roll never re-flows the row. Each cell resizes to the advance of the glyph
+arriving in it, eased over the glyph's own slide window so the total width
+glides monotonically between the two texts. Text is segmented with
+`Intl.Segmenter`, so ZWJ emoji (👨‍👩‍👧) and combining marks stay in one cell.
 
 Rolls are also capped globally: when a screen-wide data change retargets more
 than 16 labels in one commit — a virtualized list re-sorting, say — the surplus
@@ -290,8 +306,9 @@ Latin/Cyrillic/Greek fonts including italics and glyphs with overhang.
 
 Known tradeoffs, inherent to any per-character slot animation:
 
-- **Kerning is lost while rolling.** Each glyph is its own box, so pairs like
-  `AV` or `To` sit slightly looser. Invisible at UI label sizes.
+- **Pair spacing relaxes while rolling.** Cell widths are kerning-true, so the
+  row never shifts — but each glyph centres in its own cell, so tight pairs
+  like `AV` sit a sub-pixel looser mid-roll. Invisible at UI label sizes.
 - **Ligatures won't form** — `fi`, `fl` and coding ligatures stay separate.
 - **Joined scripts are unsupported.** Arabic, Devanagari and other shaping
   scripts need contextual letterforms across the whole string.
@@ -319,6 +336,12 @@ Same options and defaults, with these deliberate divergences:
    Swapping wide and narrow letters no longer pushes neighbouring views around.
 6. **Interruptions skip unpainted labels** so waiting for a native layout pass
    never makes an outdated value flash on screen.
+7. **Cell widths ride the glyph wave.** Upstream opens a growing cell on a
+   fixed early timer and holds a shrinking cell wide until 55% before closing
+   late, so on a length change the row's total width overshoots, hangs, then
+   snaps into place — visible layout shift on counters. Here an inserted or
+   removed cell animates its width over exactly its glyph's slide window, so
+   the row glides from the old width to the new one.
 
 ## Credits
 

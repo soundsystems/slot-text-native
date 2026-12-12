@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Rows no longer shift when a roll starts or ends. Cell widths now follow the
+  font's kerning, measured once per string, so the rolling row matches the
+  resting text.
+- Inserted and removed cells open and close with their glyph's own motion, so
+  counters that gain or lose digits glide instead of lurching.
+- New `warmupTexts` prop pre-measures the labels a control cycles through so
+  their first roll starts on the same frame.
+
 ## 0.1.1 — 2026-12-12
 
 - Superseded labels no longer flash while glyphs are still being measured.

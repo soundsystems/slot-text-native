@@ -24,14 +24,23 @@ const render = (element: ReactElement) => {
   return renderer as Renderer;
 };
 
-/** Fire onLayout for every sizer the measure pass currently renders. */
+/**
+ * Fire onLayout for every sizer the measure pass currently renders. Widths
+ * scale with the sizer's text length, so prefix sizers yield uniform
+ * per-glyph advances of GLYPH.width.
+ */
 const measure = (renderer: Renderer, size = GLYPH) => {
   act(() => {
     const sizers = renderer.root.findAll(
       (node) => typeof node.props?.onLayout === "function"
     );
     for (const sizer of sizers) {
-      sizer.props.onLayout({ nativeEvent: { layout: { ...size } } });
+      const label = String(sizer.props.children ?? "");
+      sizer.props.onLayout({
+        nativeEvent: {
+          layout: { height: size.height, width: size.width * label.length },
+        },
+      });
     }
     // The measure batch is committed on a single deferred flush.
     jest.advanceTimersByTime(1);
@@ -52,7 +61,7 @@ const plainTextOf = (renderer: Renderer) =>
 
 const measuredChars = (renderer: Renderer) =>
   renderer.root
-    .findAll((node) => typeof node.props?.onLayout === "function")
+    .findAll((node) => node.props?.testID === "slot-glyph-sizer")
     .map((node) => node.props.children as string);
 
 afterEach(() => {
@@ -93,7 +102,12 @@ describe("SlotText", () => {
     jest.useFakeTimers();
     const controllerRef = createRef<SlotTextController>();
     const renderer = render(
-      <SlotText controllerRef={controllerRef} text="ab" warmupChars="xy" />
+      <SlotText
+        controllerRef={controllerRef}
+        text="ab"
+        warmupChars="xy"
+        warmupTexts={["xy"]}
+      />
     );
     measure(renderer);
 
@@ -130,7 +144,12 @@ describe("SlotText", () => {
     jest.useFakeTimers();
     const controllerRef = createRef<SlotTextController>();
     const renderer = render(
-      <SlotText controllerRef={controllerRef} text="Copy" warmupChars="ied" />
+      <SlotText
+        controllerRef={controllerRef}
+        text="Copy"
+        warmupChars="ied"
+        warmupTexts={["Copied"]}
+      />
     );
     measure(renderer);
 
@@ -151,6 +170,7 @@ describe("SlotText", () => {
         options={{ bounce: 0, direction: "down" }}
         text="a"
         warmupChars="b"
+        warmupTexts={["b"]}
       />
     );
     measure(renderer);
@@ -180,6 +200,7 @@ describe("SlotText", () => {
         options={{ bounce: 0.6 }}
         text="a"
         warmupChars="b"
+        warmupTexts={["b"]}
       />
     );
     measure(renderer);
@@ -208,6 +229,7 @@ describe("SlotText", () => {
         options={{ bounce: 0 }}
         text="a"
         warmupChars="b"
+        warmupTexts={["b"]}
       />
     );
     measure(renderer);
@@ -231,7 +253,12 @@ describe("SlotText", () => {
     globalThis.__slotTextReducedMotion = true;
     const controllerRef = createRef<SlotTextController>();
     const renderer = render(
-      <SlotText controllerRef={controllerRef} text="ab" warmupChars="xy" />
+      <SlotText
+        controllerRef={controllerRef}
+        text="ab"
+        warmupChars="xy"
+        warmupTexts={["xy"]}
+      />
     );
     measure(renderer);
 
@@ -283,6 +310,7 @@ describe("SlotText", () => {
         options={{}}
         text="ab"
         warmupChars="xy"
+        warmupTexts={["xy"]}
       />
     );
     measure(renderer);
@@ -335,7 +363,13 @@ describe("SlotText", () => {
     const labels = (
       <>
         {refs.map((ref, index) => (
-          <SlotText controllerRef={ref} key={index} text="a" warmupChars="b" />
+          <SlotText
+            controllerRef={ref}
+            key={index}
+            text="a"
+            warmupChars="b"
+            warmupTexts={["b"]}
+          />
         ))}
       </>
     );
@@ -360,6 +394,91 @@ describe("SlotText", () => {
       jest.advanceTimersByTime(5000);
     });
     expect(slotsOf(renderer)).toHaveLength(0);
+  });
+
+  it("measures warmupTexts at mount alongside the current text", () => {
+    jest.useFakeTimers();
+    const renderer = render(
+      <SlotText text="ab" warmupTexts={["xy", "", "ab"]} />
+    );
+    const runSizers = renderer.root.findAll(
+      (n) => n.props.testID === "slot-run-sizer"
+    );
+    // "ab" (current) and "xy" (warm-up) each get one sizer per prefix;
+    // the empty string and the duplicate add nothing.
+    expect(runSizers.map((n) => n.props.children).sort()).toEqual([
+      "a",
+      "ab",
+      "x",
+      "xy",
+    ]);
+  });
+
+  it("waits one layout pass for an unwarmed string, then rolls", () => {
+    jest.useFakeTimers();
+    const controllerRef = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText controllerRef={controllerRef} text="ab" warmupChars="xy" />
+    );
+    measure(renderer);
+    act(() => controllerRef.current?.set("xy"));
+    // Glyph boxes are warm but "xy" has no advances yet: nothing rolls.
+    expect(slotsOf(renderer)).toHaveLength(0);
+    measure(renderer);
+    expect(slotsOf(renderer).length).toBeGreaterThan(0);
+  });
+
+  it("rolls on the same frame when warmupTexts already measured the string", () => {
+    jest.useFakeTimers();
+    const controllerRef = createRef<SlotTextController>();
+    const renderer = render(
+      <SlotText
+        controllerRef={controllerRef}
+        text="ab"
+        warmupChars="xy"
+        warmupTexts={["xy"]}
+      />
+    );
+    measure(renderer);
+    act(() => controllerRef.current?.set("xy"));
+    expect(slotsOf(renderer).length).toBeGreaterThan(0);
+  });
+
+  it("derives kerned advances from prefix widths", () => {
+    jest.useFakeTimers();
+    const renderer = render(<SlotText restLayout="slots" text="AV" />);
+
+    // Kerned font: "A" is 10 wide, but "AV" is 17 — the pair kerns by 3.
+    const cums: Record<string, number> = { A: 10, AV: 17, V: 10 };
+    act(() => {
+      const sizers = renderer.root.findAll(
+        (node) => typeof node.props?.onLayout === "function"
+      );
+      for (const sizer of sizers) {
+        const label = String(sizer.props.children ?? "");
+        sizer.props.onLayout({
+          nativeEvent: {
+            layout: { height: 20, width: cums[label] ?? 10 * label.length },
+          },
+        });
+      }
+      jest.advanceTimersByTime(1);
+    });
+
+    const cells = renderer.root.findAll(
+      (node) => hostType(node) === "View" && node.props?.style?.length === 2
+    );
+    const widths = cells.map((cell) => {
+      const flat = Object.assign(
+        {},
+        ...cell.props.style.flat(Number.POSITIVE_INFINITY)
+      );
+      return flat.width + flat.marginHorizontal * 2;
+    });
+    // Advances come from prefix differences: [10, 17 - 10]. Their sum is the
+    // kerned width of the whole string, so the row never re-flows against
+    // plain text.
+    expect(widths).toEqual([10, 7]);
   });
 
   it("recreates its controller during StrictMode effect replay", () => {
@@ -406,23 +525,29 @@ describe("measurement and interruption regressions", () => {
   it("flushes only current style measurements if two styles land in one tick", () => {
     jest.useFakeTimers();
     const renderer = render(<SlotText text="A" textStyle={{ fontSize: 10 }} />);
-    const oldLayout = renderer.root.find((n) => !!n.props.onLayout).props
-      .onLayout;
+    const glyphSizer = () =>
+      renderer.root.find((n) => n.props.testID === "slot-glyph-sizer");
+    const runSizer = () =>
+      renderer.root.find((n) => n.props.testID === "slot-run-sizer");
+    const oldLayout = glyphSizer().props.onLayout;
+    const oldRunLayout = runSizer().props.onLayout;
     act(() =>
       renderer.update(<SlotText text="A" textStyle={{ fontSize: 30 }} />)
     );
-    const newLayout = renderer.root.find((n) => !!n.props.onLayout).props
-      .onLayout;
+    const newLayout = glyphSizer().props.onLayout;
+    const newRunLayout = runSizer().props.onLayout;
     act(() => {
       oldLayout({ nativeEvent: { layout: GLYPH } });
+      oldRunLayout({ nativeEvent: { layout: GLYPH } });
       newLayout({ nativeEvent: { layout: { height: 30, width: 18 } } });
+      newRunLayout({ nativeEvent: { layout: { height: 30, width: 18 } } });
       jest.advanceTimersByTime(1);
     });
     expect(measuredChars(renderer)).toEqual([]);
     act(() =>
       renderer.update(<SlotText text="B" textStyle={{ fontSize: 30 }} />)
     );
-    measure(renderer);
+    measure(renderer, { height: 30, width: 18 });
     const styles = slotsOf(renderer)[0]?.props.style;
     expect(styles.at(-1).width + 2 * styles[1].marginHorizontal).toBe(18);
   });
@@ -430,9 +555,15 @@ describe("measurement and interruption regressions", () => {
   it("centres held faces in clip relief and hides sizers and glyphs from assistive tech", () => {
     jest.useFakeTimers();
     const renderer = render(<SlotText restLayout="slots" text="A" />);
-    const sizers = renderer.root.find((n) => n.props.pointerEvents === "none");
-    expect(sizers.props.importantForAccessibility).toBe("no-hide-descendants");
-    expect(sizers.props.accessibilityElementsHidden).toBe(true);
+    const passes = renderer.root.findAll(
+      (n) => n.props.pointerEvents === "none"
+    );
+    // One glyph pass and one prefix pass, both hidden from screen readers.
+    expect(passes).toHaveLength(2);
+    for (const pass of passes) {
+      expect(pass.props.importantForAccessibility).toBe("no-hide-descendants");
+      expect(pass.props.accessibilityElementsHidden).toBe(true);
+    }
     measure(renderer);
     const held = renderer.root.find((n) => hostType(n) === "Text");
     expect(held.props.style.flat().at(-1).textAlign).toBe("center");
@@ -471,18 +602,29 @@ describe("measurement and interruption regressions", () => {
 it("leaves room for a wide face until its staggered exit actually starts", () => {
   jest.useFakeTimers();
   const options = { bounce: 0, duration: 300, stagger: 250 };
-  const label = render(<SlotText options={options} text="iW" />);
+  const label = render(
+    <SlotText options={options} text="iW" warmupTexts={["Wi"]} />
+  );
   act(() => {
     for (const node of label.root.findAll((n) => !!n.props.onLayout)) {
+      const text = String(node.props.children ?? "");
       node.props.onLayout({
         nativeEvent: {
-          layout: { height: 24, width: node.props.children === "W" ? 20 : 5 },
+          layout: {
+            height: 24,
+            width: [...text].reduce(
+              (sum, ch) => sum + (ch === "W" ? 20 : 5),
+              0
+            ),
+          },
         },
       });
     }
     jest.advanceTimersByTime(1);
   });
-  act(() => label.update(<SlotText options={options} text="Wi" />));
+  act(() =>
+    label.update(<SlotText options={options} text="Wi" warmupTexts={["Wi"]} />)
+  );
   const [row] = label.root.findAll((n) => hostType(n) === "View");
   const relief = row.props.style[1].paddingHorizontal;
   // Re-evaluate the real slot worklet at the boundary of the second exit.

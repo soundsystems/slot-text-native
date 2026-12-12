@@ -35,8 +35,9 @@ const measure = (renderer: ReactTestRenderer) => {
     for (const sizer of renderer.root.findAll(
       (node) => typeof node.props?.onLayout === "function"
     )) {
+      const label = String(sizer.props.children ?? "");
       sizer.props.onLayout({
-        nativeEvent: { layout: { height: 20, width: 10 } },
+        nativeEvent: { layout: { height: 20, width: 10 * label.length } },
       });
     }
     jest.advanceTimersByTime(1);
@@ -58,7 +59,12 @@ function Wall({ count, text }: { count: number; text: string }) {
   return (
     <>
       {Array.from({ length: count }, (_, index) => (
-        <SlotText key={index} text={text} warmupChars="ab" />
+        <SlotText
+          key={index}
+          text={text}
+          warmupChars="ab"
+          warmupTexts={["a", "b"]}
+        />
       ))}
     </>
   );
@@ -125,10 +131,12 @@ describe("simultaneous roll cap", () => {
       renderer.update(<Wall count={MAX_ACTIVE_ROLLS} text="a" />);
     });
 
-    const solo = render(<SlotText text="a" warmupChars="b" />);
+    const solo = render(
+      <SlotText text="a" warmupChars="b" warmupTexts={["b"]} />
+    );
     measure(solo);
     act(() => {
-      solo.update(<SlotText text="b" warmupChars="b" />);
+      solo.update(<SlotText text="b" warmupChars="b" warmupTexts={["b"]} />);
     });
 
     expect(rollingLabels(solo)).toBe(1);
@@ -149,10 +157,12 @@ describe("simultaneous roll cap", () => {
       wall.unmount();
     });
 
-    const solo = render(<SlotText text="a" warmupChars="b" />);
+    const solo = render(
+      <SlotText text="a" warmupChars="b" warmupTexts={["b"]} />
+    );
     measure(solo);
     act(() => {
-      solo.update(<SlotText text="b" warmupChars="b" />);
+      solo.update(<SlotText text="b" warmupChars="b" warmupTexts={["b"]} />);
     });
 
     expect(rollingLabels(solo)).toBe(1);
