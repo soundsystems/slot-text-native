@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 — unreleased
+## 0.1.1 — 2026-12-12
 
 - Superseded labels no longer flash while glyphs are still being measured.
   Changing fonts during measurement keeps the latest sizes.
