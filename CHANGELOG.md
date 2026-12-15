@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 — 2026-12-12
+## 0.2.0 — 2026-12-15
 
 - Rolls now use the measured spacing of each label, including kerning and
   spaces. Width, margins and alignment apply to the label as a whole.
