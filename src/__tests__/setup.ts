@@ -14,6 +14,8 @@ const identityEasing = (t: number) => t;
 
 mock.module("react-native-reanimated", () => ({
   default: {
+    // Host string so tests can find resting morph labels and inspect
+    // layout / sharedTransitionTag / sharedTransitionStyle props.
     Text: "AnimatedText",
     View: "AnimatedView",
   },

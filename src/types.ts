@@ -1,9 +1,17 @@
-import type { Ref, RefObject } from "react";
+import type { ComponentProps, Ref, RefObject } from "react";
 import type { StyleProp, TextStyle, ViewStyle } from "react-native";
+import type Animated from "react-native-reanimated";
 import type {
   EasingFunction,
   EasingFunctionFactory,
 } from "react-native-reanimated";
+
+/**
+ * Props accepted by the installed Reanimated `Animated.Text`. Derived from
+ * the peer so this package stays compatible with any Reanimated 4.x without
+ * importing version-specific type names.
+ */
+export type ReanimatedTextProps = ComponentProps<typeof Animated.Text>;
 
 export type SlotDirection = "up" | "down";
 
@@ -185,6 +193,26 @@ export interface SlotTextProps {
    * the web library's revision contract. Text changes always roll regardless.
    */
   revision?: number | string;
+  /**
+   * Shared element transition style for {@link SlotTextProps.sharedTransitionTag}.
+   * Applied to the resting `Animated.Text`. Reanimated 4.9.0+ with React
+   * Native 0.89+ morphs `fontSize`, `lineHeight`, and `letterSpacing`.
+   */
+  sharedTransitionStyle?: ReanimatedTextProps["sharedTransitionStyle"];
+  /**
+   * Shared element transition tag placed on the resting `Animated.Text`
+   * itself, never the wrapper `View`. Pair both screens with the same tag
+   * and wrap them in `SharedTransitionBoundary`. On React Native 0.89+ the
+   * iOS back gesture can scrub the morph.
+   */
+  sharedTransitionTag?: string;
+  /**
+   * Layout transition for the resting `Animated.Text`, e.g.
+   * `LinearTransition.duration(320)`. On React Native 0.89+ with Reanimated
+   * 4.9.0+, a `fontSize` change morphs in place. Dropped when Reduce Motion
+   * is on so the size snaps.
+   */
+  sizeTransition?: ReanimatedTextProps["layout"];
   /** Wrapper layout. For glyph spacing use textStyle.letterSpacing, not gap. */
   style?: StyleProp<ViewStyle>;
   testID?: string;
