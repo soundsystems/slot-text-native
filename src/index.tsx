@@ -5,6 +5,7 @@ export { SlotText, useSlotTextController } from "./slot-text";
 export type {
   ChromaticOptions,
   FlashOptions,
+  ReanimatedTextProps,
   SlotAlign,
   SlotColor,
   SlotCounterProps,

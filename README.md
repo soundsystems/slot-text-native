@@ -220,6 +220,9 @@ No preset at all gives the library default: a springy 300 ms roll.
 | `controllerRef` | | Ref receiving the imperative controller. |
 | `revision` | | Change it to re-roll the *same* text. Pair with `skipUnchanged: false` for a full spin. |
 | `restLayout` | `"text"` | `"text"` is cheapest at rest; `"slots"` keeps cells mounted. See below. |
+| `sizeTransition` | | Layout transition on the resting `Animated.Text`, e.g. `LinearTransition.duration(320)`. See below. |
+| `sharedTransitionTag` | | Shared element tag on the resting `Animated.Text`, never the wrapper. See below. |
+| `sharedTransitionStyle` | | Shared transition style for `sharedTransitionTag`. |
 | `warmupChars` | | Pre-measure individual glyph boxes at mount. |
 | `warmupTexts` | | Pre-measure glyph boxes and kerned widths for up to 22 labels. |
 | `respectReducedMotion` | `true` | Collapse rolls to instant swaps when the OS asks. |
@@ -247,6 +250,31 @@ Use `style.backgroundColor` to fill the entire wrapper instead.
 
 `"slots"` for labels that animate often (counters, live values); `"text"` for
 labels that rarely change. `SlotCounter` picks `"slots"` for you.
+
+### Text size morphing
+
+Reanimated 4.9.0 with React Native 0.89+ can morph `fontSize`, `lineHeight`
+and `letterSpacing` on a shared or layout-animated `Text`. Pass
+`sizeTransition` and/or `sharedTransitionTag` to rest the settled label as
+one `Animated.Text` — including `restLayout="slots"` and `SlotCounter` —
+so both screens expose the same native text node. Rolls still use per-glyph
+cells. With Reduce Motion on, `layout` is omitted so a size change snaps.
+
+```tsx
+import { LinearTransition, SharedTransition } from "react-native-reanimated";
+
+<SlotText
+  text={title}
+  sizeTransition={LinearTransition.duration(320)}
+  sharedTransitionTag="article-title"
+  sharedTransitionStyle={SharedTransition.duration(600)}
+  textStyle={{ fontSize: expanded ? 34 : 17 }}
+/>
+```
+
+Wrap each screen in `SharedTransitionBoundary`. On React Native 0.89+ the
+iOS back gesture can scrub the shared `Text` morph. Without a morph prop
+the label still rests as a plain `<Text>`.
 
 ### `warmupChars` and `warmupTexts`
 

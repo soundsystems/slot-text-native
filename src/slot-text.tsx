@@ -196,6 +196,59 @@ interface TransitionState {
   settled: boolean;
 }
 
+function wantsMorphRest(
+  sizeTransition: SlotTextProps["sizeTransition"],
+  sharedTransitionTag: SlotTextProps["sharedTransitionTag"]
+) {
+  return sizeTransition !== undefined || sharedTransitionTag !== undefined;
+}
+
+function resolveRestPaint({
+  fromChars,
+  fromRun,
+  measured,
+  morphRest,
+  padFrom,
+  padTo,
+  restLayout,
+  rolling,
+  settled,
+  sizes,
+  toRun,
+}: {
+  fromChars: readonly string[];
+  fromRun: readonly number[] | undefined;
+  measured: boolean;
+  morphRest: boolean;
+  padFrom: number;
+  padTo: number;
+  restLayout: SlotTextProps["restLayout"];
+  rolling: boolean;
+  settled: boolean;
+  sizes: ReadonlyMap<string, GlyphSize>;
+  toRun: readonly number[] | undefined;
+}) {
+  // While a new run is being measured, keep the previously painted
+  // slots. Plain text would remount the outgoing cells.
+  const hold =
+    restLayout === "slots" &&
+    !(settled || rolling) &&
+    fromRun !== undefined &&
+    fromChars.every((char) => char === "" || sizes.has(char));
+  // Morphing needs one native Text at rest so layout and shared
+  // transitions can animate fontSize. Slot cells stay for rolls and
+  // while a slots layout is holding the outgoing label.
+  const restAsAnimatedText = morphRest && settled && !hold;
+  return {
+    holdingSource: hold,
+    showSlots:
+      rolling ||
+      (!restAsAnimatedText && restLayout === "slots" && (measured || hold)),
+    visiblePadding: hold ? padFrom : padTo,
+    visibleRun: hold ? fromRun : toRun,
+  };
+}
+
 /**
  * Everything one glyph needs to draw itself at an arbitrary point on the
  * transition clock. Pure numbers, resolved on the JS thread once per
@@ -257,6 +310,9 @@ export const SlotText: ForwardRefExoticComponent<
       respectReducedMotion = true,
       restLayout = "text",
       revision,
+      sharedTransitionStyle,
+      sharedTransitionTag,
+      sizeTransition,
       style,
       testID,
       text,
@@ -619,25 +675,27 @@ export const SlotText: ForwardRefExoticComponent<
       runsReady && involvedChars.every((char) => sizes.has(char));
     const rolling = !transition.settled && measured;
 
-    const { holdingSource, showSlots, visibleRun, visiblePadding } =
-      useMemo(() => {
-        // While a new run is being measured, keep the previously painted
-        // slots. Plain text would remount the outgoing cells.
-        const hold =
-          restLayout === "slots" &&
-          !(transition.settled || rolling) &&
-          fromRun !== undefined &&
-          fromChars.every((char) => char === "" || sizes.has(char));
-        return {
-          holdingSource: hold,
-          showSlots: rolling || (restLayout === "slots" && (measured || hold)),
-          visiblePadding: hold ? padFrom : padTo,
-          visibleRun: hold ? fromRun : toRun,
-        };
-      }, [
+    const morphRest = wantsMorphRest(sizeTransition, sharedTransitionTag);
+    const { holdingSource, showSlots, visibleRun, visiblePadding } = useMemo(
+      () =>
+        resolveRestPaint({
+          fromChars,
+          fromRun,
+          measured,
+          morphRest,
+          padFrom,
+          padTo,
+          restLayout,
+          rolling,
+          settled: transition.settled,
+          sizes,
+          toRun,
+        }),
+      [
         fromChars,
         fromRun,
         measured,
+        morphRest,
         padFrom,
         padTo,
         restLayout,
@@ -645,7 +703,8 @@ export const SlotText: ForwardRefExoticComponent<
         sizes,
         toRun,
         transition.settled,
-      ]);
+      ]
+    );
 
     let glyphHeight = 0;
     for (const char of involvedChars) {
@@ -993,9 +1052,15 @@ export const SlotText: ForwardRefExoticComponent<
               );
             })
           ) : (
-            <Text numberOfLines={1} style={staticFaceStyle}>
-              {transition.settled ? settledText : fromText}
-            </Text>
+            <RestingLabel
+              morphRest={morphRest}
+              motionless={motionless}
+              sharedTransitionStyle={sharedTransitionStyle}
+              sharedTransitionTag={sharedTransitionTag}
+              sizeTransition={sizeTransition}
+              style={staticFaceStyle}
+              text={transition.settled ? settledText : fromText}
+            />
           )}
         </View>
       </View>
@@ -1004,6 +1069,50 @@ export const SlotText: ForwardRefExoticComponent<
 );
 
 SlotText.displayName = "SlotText";
+
+interface RestingLabelProps {
+  morphRest: boolean;
+  motionless: boolean;
+  sharedTransitionStyle: SlotTextProps["sharedTransitionStyle"];
+  sharedTransitionTag: SlotTextProps["sharedTransitionTag"];
+  sizeTransition: SlotTextProps["sizeTransition"];
+  style: StyleProp<TextStyle>;
+  text: string;
+}
+
+/**
+ * Settled labels stay a plain Text unless a morph prop asks for one native
+ * Animated.Text that Reanimated can layout- or shared-transition.
+ */
+const RestingLabel = memo(function RestingLabelImpl({
+  morphRest,
+  motionless,
+  sharedTransitionStyle,
+  sharedTransitionTag,
+  sizeTransition,
+  style,
+  text,
+}: RestingLabelProps) {
+  if (!morphRest) {
+    return (
+      <Text numberOfLines={1} style={style}>
+        {text}
+      </Text>
+    );
+  }
+
+  return (
+    <Animated.Text
+      layout={motionless ? undefined : sizeTransition}
+      numberOfLines={1}
+      sharedTransitionStyle={sharedTransitionStyle}
+      sharedTransitionTag={sharedTransitionTag}
+      style={style}
+    >
+      {text}
+    </Animated.Text>
+  );
+});
 
 interface MeasurePassProps {
   chars: string[];
